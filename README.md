@@ -92,6 +92,15 @@ Data warehouse harus berada di server MySQL yang sama dengan database aplikasi. 
 php artisan dw:etl --full
 ```
 
+Untuk mengisi riwayat dummy beberapa bulan ke belakang yang bervariasi (beda per puskesmas, hari, layanan, dan kapasitas; ribuan pasien yang bergabung bertahap), jalankan generator lalu ETL penuh. Generator **menghapus seluruh isi tabel `jadwal` dan `antrean`** lalu membangunnya ulang, jadi jalankan setelah `db:seed` dan jangan di database produksi:
+
+```bash
+php artisan dummy:riwayat --bulan=6 --seed=2026
+php artisan dw:etl --full
+```
+
+Seed yang sama selalu menghasilkan data yang sama. Mode `--full` juga membuang fakta dan dimensi yang sumbernya sudah dihapus, sehingga ETL ulang setelah generator tidak menghitung data lama dua kali.
+
 Perintah tersebut membuat database dan tabel bila belum ada, lalu memuat seluruh antrean. Tanpa `--full`, ETL hanya memuat antrean baru dan antrean yang berubah dalam dua hari terakhir. Scheduler menjalankan `dw:etl` sekali sehari pukul 00:05 WIB (aktif bila `php artisan schedule:work` berjalan). Pada jam tersebut seluruh antrean hari sebelumnya masih ada, karena aplikasi baru membersihkan antrean aktif 24 jam setelah jam tutup jadwal. Dashboard karena itu menampilkan data sampai hari kemarin; jalankan `php artisan dw:etl` secara manual bila perlu data terbaru, misalnya sebelum demo. Riwayat di data warehouse tetap tersimpan walaupun antrean sumbernya sudah terhapus.
 
 Grafik memakai GPT-Vis 1.3.2 (`@antv/gpt-vis`, lisensi MIT) yang disimpan lokal di `public/assets/vendor` sehingga dashboard tidak bergantung pada CDN.
