@@ -75,16 +75,19 @@ Endpoint `GET /api/antrean-live` diperiksa halaman setiap lima detik. Hanya stat
 
 ## Data warehouse dan dashboard analitik
 
-Dashboard analitik membaca data warehouse `puskesmasku_dw`, bukan database aplikasi. Data warehouse memakai star schema: `fact_antrean` dengan dimensi `dim_waktu`, `dim_puskesmas` (termasuk kecamatan), `dim_layanan`, dan `dim_jadwal`.
+Dashboard analitik membaca data warehouse `puskesmasku_dw`, bukan database aplikasi. Data warehouse memakai star schema: `fact_antrean` dengan dimensi `dim_waktu`, `dim_puskesmas` (termasuk kecamatan), `dim_layanan`, `dim_jadwal`, dan `dim_pasien`, ditambah tiga fact turunan: `fact_utilisasi_jadwal_harian`, `fact_aktivitas_pasien_bulanan`, dan `fact_cakupan_layanan`. Penjelasan lengkapnya ada di [FACT_DAN_DASHBOARD.md](FACT_DAN_DASHBOARD.md).
 
-- **Admin** (`/admin/analitik`): seluruh kecamatan, dengan drill-down kecamatan → puskesmas.
-- **Petugas** (`/pengelola/analitik`): otomatis dikunci ke puskesmas tempat petugas bertugas.
+Setiap role punya satu halaman dashboard yang dibagi menjadi beberapa bagian berjudul:
 
-Isi dashboard: KPI (total antrean, pasien unik, persen selesai dalam liquid chart, persen batal, utilisasi kapasitas), tren per status (roll-up harian/mingguan/bulanan), antrean per kecamatan, antrean per layanan bertumpuk menurut status, kapasitas vs utilisasi (dual-axes), hari × sesi, komposisi status (donut), serta tabel utilisasi tertinggi dan terendah. Filter tahun, bulan, kecamatan, dan layanan dikirim ke endpoint JSON (`/admin/analitik/data`, `/pengelola/analitik/data`) sehingga grafik diperbarui tanpa memuat ulang halaman. Query OLAP berada di `app/Support/WarehouseAnalytics.php`.
+- **Admin** (`/admin/analitik`): Ringkasan, Tren antrean, Per wilayah (drill-down kecamatan → puskesmas), Kapasitas & hari sibuk (heatmap hari × layanan dan meter utilisasi per layanan), Cakupan layanan (heatmap kecamatan × layanan dan tabel gap), serta Pasien.
+- **Petugas** (`/pengelola/analitik`): otomatis dikunci ke puskesmas tempat petugas bertugas. Berisi Ringkasan, Tren antrean, tabel Jadwal & utilisasi yang bisa diurutkan, grid Cakupan layanan per hari, dan Pasien perlu perhatian.
+- **Masyarakat dan umum** (`/dashboard`, bisa dibuka tanpa login): Ringkasan keramaian, Kapan sebaiknya datang (keramaian per hari), Jadwal layanan per hari, dan Puskesmas yang lebih sepi, berdasarkan antrean 4 minggu terakhir dengan filter puskesmas dan layanan. Masyarakat yang login juga melihat bagian Riwayat saya, yang hanya berisi data akunnya sendiri.
 
-Utilisasi dihitung dari kapasitas per slot jadwal × tanggal (bukan dijumlah per baris antrean) dan hanya mencakup slot yang memiliki antrean. Data warehouse menyimpan status akhir antrean saja, sehingga dashboard tidak menampilkan waktu tunggu.
+Filter tahun, bulan, kecamatan (admin), dan layanan dikirim ke endpoint JSON (`/admin/analitik/data`, `/pengelola/analitik/data`) sehingga grafik diperbarui tanpa memuat ulang halaman. Query OLAP berada di `app/Support/WarehouseAnalytics.php`, dan kerangka tampilan bersama berada di `resources/views/analytics/layout.blade.php`.
 
-Agar dashboard tetap cepat, ETL juga membangun tabel agregat `agg_antrean_harian` (fakta yang sudah dijumlahkan per tanggal × jadwal × status). Hampir semua grafik membaca tabel ini; hanya "pasien unik" yang membaca `fact_antrean`. Hasil dashboard di-cache per kombinasi filter dan otomatis dikosongkan setiap kali `dw:etl` selesai.
+Utilisasi dihitung dari `fact_utilisasi_jadwal_harian`: antrean yang tidak dibatalkan ÷ kapasitas semua slot jadwal × tanggal, termasuk slot tanpa pendaftar. Data warehouse menyimpan status akhir antrean saja, sehingga dashboard tidak menampilkan waktu tunggu.
+
+Agar dashboard tetap cepat, ETL juga membangun tabel agregat `agg_antrean_harian` (fakta yang sudah dijumlahkan per tanggal × jadwal × status). Ringkasan, tren, dan wilayah membaca tabel ini; kapasitas, cakupan layanan, dan pasien membaca tiga fact turunan; hanya "pasien unik" yang membaca `fact_antrean`. Hasil dashboard di-cache per kombinasi filter dan otomatis dikosongkan setiap kali `dw:etl` selesai.
 
 Data warehouse harus berada di server MySQL yang sama dengan database aplikasi. Nama database diatur lewat `DW_DATABASE` di `.env` (bawaan `puskesmasku_dw`). Isi atau perbarui data warehouse dengan:
 
