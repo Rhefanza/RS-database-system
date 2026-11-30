@@ -13,7 +13,9 @@ use Throwable;
  *
  * Extract  : membaca kecamatan, puskesmas, layanan, jadwal, dan antrean dari database aplikasi.
  * Transform: menggabungkan kecamatan ke puskesmas, memecah tanggal, menentukan sesi, mengubah status menjadi flag.
- * Load     : upsert ke dim_waktu, dim_puskesmas, dim_layanan, dim_jadwal, dan fact_antrean.
+ * Load     : upsert ke dim_waktu, dim_puskesmas, dim_layanan, dim_jadwal, dan fact_antrean,
+ *            lalu bangun ulang agg_antrean_harian, dim_pasien, fact_utilisasi_jadwal_harian,
+ *            fact_aktivitas_pasien_bulanan, dan fact_cakupan_layanan.
  *
  * Database aplikasi dan data warehouse harus berada pada server MySQL yang sama.
  */
@@ -151,6 +153,97 @@ class DataWarehouseEtl extends Command
             )
         SQL);
 
+        // Dimensi pasien (SCD tipe 1), hanya akun MASYARAKAT. NIK, email, telepon, dan alamat tidak dibawa ke DW.
+        // Akun masyarakat tidak menyimpan domisili, jadi wilayah pasien = puskesmas yang paling sering dikunjungi.
+        $dw->statement(<<<'SQL'
+            CREATE TABLE IF NOT EXISTS dim_pasien (
+              pasien_key          INT AUTO_INCREMENT PRIMARY KEY,
+              akun_id             INT UNSIGNED NOT NULL,
+              nama_lengkap        VARCHAR(255),
+              status_akun         VARCHAR(20),
+              tanggal_registrasi  DATE,
+              puskesmas_utama_key INT NULL,
+              kecamatan_utama     VARCHAR(255),
+              UNIQUE KEY uq_pasien_akun (akun_id),
+              KEY idx_pasien_puskesmas_utama (puskesmas_utama_key),
+              CONSTRAINT fk_pasien_puskesmas_utama FOREIGN KEY (puskesmas_utama_key) REFERENCES dim_puskesmas (puskesmas_key)
+            )
+        SQL);
+
+        // F1 (periodic snapshot): 1 jadwal × 1 tanggal. Hari tanpa pendaftar tetap ada dengan nilai 0,
+        // dan kapasitas hanya muncul sekali per baris sehingga aman di-SUM.
+        $dw->statement(<<<'SQL'
+            CREATE TABLE IF NOT EXISTS fact_utilisasi_jadwal_harian (
+              waktu_key            INT NOT NULL,
+              jadwal_key           INT NOT NULL,
+              puskesmas_key        INT NOT NULL,
+              layanan_key          INT NOT NULL,
+              kapasitas            INT NOT NULL,
+              jumlah_daftar        INT NOT NULL DEFAULT 0,
+              jumlah_selesai       INT NOT NULL DEFAULT 0,
+              jumlah_batal         INT NOT NULL DEFAULT 0,
+              jumlah_terisi        INT NOT NULL DEFAULT 0,
+              sisa_kuota           INT NOT NULL DEFAULT 0,
+              kelebihan_permintaan INT NOT NULL DEFAULT 0,
+              persen_utilisasi     DECIMAL(6,2) NOT NULL DEFAULT 0,
+              is_penuh             TINYINT(1) NOT NULL DEFAULT 0,
+              PRIMARY KEY (waktu_key, jadwal_key),
+              KEY idx_util_puskesmas (puskesmas_key, waktu_key),
+              KEY idx_util_layanan (layanan_key, waktu_key),
+              KEY idx_util_jadwal (jadwal_key),
+              CONSTRAINT fk_util_waktu     FOREIGN KEY (waktu_key)     REFERENCES dim_waktu (waktu_key),
+              CONSTRAINT fk_util_jadwal    FOREIGN KEY (jadwal_key)    REFERENCES dim_jadwal (jadwal_key),
+              CONSTRAINT fk_util_puskesmas FOREIGN KEY (puskesmas_key) REFERENCES dim_puskesmas (puskesmas_key),
+              CONSTRAINT fk_util_layanan   FOREIGN KEY (layanan_key)   REFERENCES dim_layanan (layanan_key)
+            )
+        SQL);
+
+        // F2 (periodic snapshot): 1 pasien × 1 bulan (bulan_key = YYYYMM).
+        $dw->statement(<<<'SQL'
+            CREATE TABLE IF NOT EXISTS fact_aktivitas_pasien_bulanan (
+              pasien_key               INT NOT NULL,
+              bulan_key                INT NOT NULL,
+              tahun                    SMALLINT NOT NULL,
+              bulan                    TINYINT NOT NULL,
+              puskesmas_utama_key      INT NULL,
+              jumlah_kunjungan         INT NOT NULL,
+              jumlah_selesai           INT NOT NULL,
+              jumlah_batal             INT NOT NULL,
+              rasio_batal              DECIMAL(5,2) NOT NULL,
+              jumlah_puskesmas_berbeda INT NOT NULL,
+              jumlah_layanan_berbeda   INT NOT NULL,
+              kunjungan_luar_wilayah   INT NOT NULL,
+              is_pasien_baru           TINYINT(1) NOT NULL,
+              PRIMARY KEY (pasien_key, bulan_key),
+              KEY idx_aktivitas_bulan (bulan_key),
+              KEY idx_aktivitas_puskesmas (puskesmas_utama_key, bulan_key),
+              CONSTRAINT fk_aktivitas_pasien    FOREIGN KEY (pasien_key)          REFERENCES dim_pasien (pasien_key),
+              CONSTRAINT fk_aktivitas_puskesmas FOREIGN KEY (puskesmas_utama_key) REFERENCES dim_puskesmas (puskesmas_key)
+            )
+        SQL);
+
+        // F3 (coverage fact): 1 puskesmas × 1 layanan × 1 hari. Semua kombinasi dimuat;
+        // is_tersedia = 0 menandai gap layanan.
+        $dw->statement(<<<'SQL'
+            CREATE TABLE IF NOT EXISTS fact_cakupan_layanan (
+              puskesmas_key    INT NOT NULL,
+              layanan_key      INT NOT NULL,
+              hari             VARCHAR(10) NOT NULL,
+              urutan_hari      TINYINT NOT NULL,
+              is_tersedia      TINYINT(1) NOT NULL,
+              jumlah_jadwal    INT NOT NULL DEFAULT 0,
+              jumlah_dokter    INT NOT NULL DEFAULT 0,
+              total_kapasitas  INT NOT NULL DEFAULT 0,
+              jam_buka_awal    TIME NULL,
+              jam_tutup_akhir  TIME NULL,
+              tanggal_snapshot DATE NOT NULL,
+              PRIMARY KEY (puskesmas_key, layanan_key, urutan_hari),
+              KEY idx_cakupan_layanan (layanan_key, urutan_hari),
+              CONSTRAINT fk_cakupan_puskesmas FOREIGN KEY (puskesmas_key) REFERENCES dim_puskesmas (puskesmas_key),
+              CONSTRAINT fk_cakupan_layanan   FOREIGN KEY (layanan_key)   REFERENCES dim_layanan (layanan_key)
+            )
+        SQL);
+
         // Tabel yang dibuat manual dari DDL laporan mungkin belum memiliki kunci unik ID asal.
         foreach (['dim_puskesmas' => 'puskesmas_id', 'dim_layanan' => 'layanan_id', 'dim_jadwal' => 'jadwal_id'] as $table => $column) {
             $hasUnique = $dw->selectOne(
@@ -272,11 +365,147 @@ class DataWarehouseEtl extends Command
                 FROM fact_antrean
                 GROUP BY waktu_key, jadwal_key, status_antrean
             SQL);
+
+            $this->loadAdditionalFacts($dw, $source);
         });
 
-        return collect(['dim_waktu', 'dim_puskesmas', 'dim_layanan', 'dim_jadwal', 'fact_antrean', 'agg_antrean_harian'])
+        return collect([
+            'dim_waktu', 'dim_puskesmas', 'dim_layanan', 'dim_jadwal', 'dim_pasien',
+            'fact_antrean', 'agg_antrean_harian',
+            'fact_utilisasi_jadwal_harian', 'fact_aktivitas_pasien_bulanan', 'fact_cakupan_layanan',
+        ])
             ->mapWithKeys(fn ($table) => [$table => $dw->table($table)->count()])
             ->all();
+    }
+
+    /**
+     * dim_pasien dan tiga fact turunan. Fact selalu dibangun ulang penuh (dari fact_antrean dan jadwal)
+     * agar konsisten dengan perubahan status antrean lama; dim_pasien di-upsert supaya pasien_key stabil.
+     */
+    private function loadAdditionalFacts(Connection $dw, string $source): void
+    {
+        $dw->statement('DELETE FROM fact_aktivitas_pasien_bulanan');
+        $dw->statement('DELETE FROM fact_utilisasi_jadwal_harian');
+        $dw->statement('DELETE FROM fact_cakupan_layanan');
+
+        // Puskesmas utama = paling sering dikunjungi; seri => kunjungan terakhir paling baru.
+        $dw->statement(<<<SQL
+            INSERT INTO dim_pasien (akun_id, nama_lengkap, status_akun, tanggal_registrasi, puskesmas_utama_key, kecamatan_utama)
+            SELECT * FROM (
+              SELECT ak.akun_id, ak.nama_lengkap, ak.status_akun, DATE(ak.created_at) AS tanggal_registrasi,
+                     utama.puskesmas_key AS puskesmas_utama_key, dp.kecamatan AS kecamatan_utama
+              FROM {$source}.akun ak
+              LEFT JOIN (
+                SELECT akun_id, puskesmas_key
+                FROM (
+                  SELECT akun_id, puskesmas_key,
+                         ROW_NUMBER() OVER (PARTITION BY akun_id
+                                            ORDER BY COUNT(*) DESC, MAX(waktu_key) DESC, puskesmas_key) AS rn
+                  FROM fact_antrean
+                  GROUP BY akun_id, puskesmas_key
+                ) ranked
+                WHERE rn = 1
+              ) utama ON utama.akun_id = ak.akun_id
+              LEFT JOIN dim_puskesmas dp ON dp.puskesmas_key = utama.puskesmas_key
+              WHERE ak.role = 'MASYARAKAT'
+            ) AS src
+            ON DUPLICATE KEY UPDATE
+              nama_lengkap = src.nama_lengkap, status_akun = src.status_akun,
+              tanggal_registrasi = src.tanggal_registrasi, puskesmas_utama_key = src.puskesmas_utama_key,
+              kecamatan_utama = src.kecamatan_utama
+        SQL);
+
+        // F1: kerangka = jadwal × tanggal yang harinya cocok, ditambah kombinasi yang benar-benar punya antrean.
+        $dw->statement(<<<SQL
+            INSERT INTO fact_utilisasi_jadwal_harian
+              (waktu_key, jadwal_key, puskesmas_key, layanan_key, kapasitas,
+               jumlah_daftar, jumlah_selesai, jumlah_batal, jumlah_terisi,
+               sisa_kuota, kelebihan_permintaan, persen_utilisasi, is_penuh)
+            SELECT x.waktu_key, x.jadwal_key, x.puskesmas_key, x.layanan_key, x.kapasitas,
+                   x.jumlah_daftar, x.jumlah_selesai, x.jumlah_batal, x.jumlah_terisi,
+                   GREATEST(x.kapasitas - x.jumlah_terisi, 0),
+                   GREATEST(x.jumlah_terisi - x.kapasitas, 0),
+                   IF(x.kapasitas > 0, ROUND(x.jumlah_terisi / x.kapasitas * 100, 2), 0),
+                   (x.kapasitas > 0 AND x.jumlah_terisi >= x.kapasitas)
+            FROM (
+              SELECT s.waktu_key, s.jadwal_key, dp.puskesmas_key, dl.layanan_key,
+                     COALESCE(dj.kapasitas, 0) AS kapasitas,
+                     COALESCE(a.jumlah_daftar, 0) AS jumlah_daftar,
+                     COALESCE(a.jumlah_selesai, 0) AS jumlah_selesai,
+                     COALESCE(a.jumlah_batal, 0) AS jumlah_batal,
+                     COALESCE(a.jumlah_daftar, 0) - COALESCE(a.jumlah_batal, 0) AS jumlah_terisi
+              FROM (
+                SELECT w.waktu_key, dj.jadwal_key
+                FROM dim_waktu w
+                JOIN dim_jadwal dj
+                  ON dj.hari = ELT(DAYOFWEEK(w.tanggal), 'MINGGU','SENIN','SELASA','RABU','KAMIS','JUMAT','SABTU')
+                UNION
+                SELECT DISTINCT waktu_key, jadwal_key FROM fact_antrean
+              ) s
+              JOIN dim_jadwal dj           ON dj.jadwal_key   = s.jadwal_key
+              JOIN {$source}.jadwal j      ON j.jadwal_id     = dj.jadwal_id
+              JOIN dim_puskesmas dp        ON dp.puskesmas_id = j.puskesmas_id
+              JOIN dim_layanan dl          ON dl.layanan_id   = j.layanan_id
+              LEFT JOIN (
+                SELECT waktu_key, jadwal_key, COUNT(*) AS jumlah_daftar,
+                       SUM(is_completed) AS jumlah_selesai, SUM(is_cancelled) AS jumlah_batal
+                FROM fact_antrean
+                GROUP BY waktu_key, jadwal_key
+              ) a ON a.waktu_key = s.waktu_key AND a.jadwal_key = s.jadwal_key
+            ) x
+        SQL);
+
+        // F2: agregat fact_antrean per pasien per bulan.
+        $dw->statement(<<<'SQL'
+            INSERT INTO fact_aktivitas_pasien_bulanan
+              (pasien_key, bulan_key, tahun, bulan, puskesmas_utama_key,
+               jumlah_kunjungan, jumlah_selesai, jumlah_batal, rasio_batal,
+               jumlah_puskesmas_berbeda, jumlah_layanan_berbeda, kunjungan_luar_wilayah, is_pasien_baru)
+            SELECT ps.pasien_key, w.tahun * 100 + w.bulan, w.tahun, w.bulan, ps.puskesmas_utama_key,
+                   COUNT(*), SUM(f.is_completed), SUM(f.is_cancelled),
+                   ROUND(SUM(f.is_cancelled) / COUNT(*) * 100, 2),
+                   COUNT(DISTINCT f.puskesmas_key), COUNT(DISTINCT f.layanan_key),
+                   SUM(COALESCE(dv.kecamatan <> ps.kecamatan_utama, 0)),
+                   (w.tahun * 100 + w.bulan) = MIN(pertama.bulan_pertama)
+            FROM fact_antrean f
+            JOIN dim_waktu w      ON w.waktu_key      = f.waktu_key
+            JOIN dim_pasien ps    ON ps.akun_id       = f.akun_id
+            JOIN dim_puskesmas dv ON dv.puskesmas_key = f.puskesmas_key
+            JOIN (
+              SELECT f2.akun_id, MIN(w2.tahun * 100 + w2.bulan) AS bulan_pertama
+              FROM fact_antrean f2
+              JOIN dim_waktu w2 ON w2.waktu_key = f2.waktu_key
+              GROUP BY f2.akun_id
+            ) pertama ON pertama.akun_id = f.akun_id
+            GROUP BY ps.pasien_key, w.tahun, w.bulan, ps.puskesmas_utama_key
+        SQL);
+
+        // F3: semua kombinasi puskesmas × layanan × 7 hari, di-LEFT JOIN ke jadwal AKTIF.
+        $dw->statement(<<<SQL
+            INSERT INTO fact_cakupan_layanan
+              (puskesmas_key, layanan_key, hari, urutan_hari, is_tersedia, jumlah_jadwal,
+               jumlah_dokter, total_kapasitas, jam_buka_awal, jam_tutup_akhir, tanggal_snapshot)
+            SELECT dp.puskesmas_key, dl.layanan_key, h.hari, h.urutan_hari,
+                   COALESCE(j.jumlah_jadwal, 0) > 0, COALESCE(j.jumlah_jadwal, 0),
+                   COALESCE(j.jumlah_dokter, 0), COALESCE(j.total_kapasitas, 0),
+                   j.jam_buka_awal, j.jam_tutup_akhir, CURRENT_DATE
+            FROM dim_puskesmas dp
+            CROSS JOIN dim_layanan dl
+            CROSS JOIN (
+              SELECT 'SENIN' AS hari, 1 AS urutan_hari UNION ALL SELECT 'SELASA', 2 UNION ALL
+              SELECT 'RABU', 3 UNION ALL SELECT 'KAMIS', 4 UNION ALL SELECT 'JUMAT', 5 UNION ALL
+              SELECT 'SABTU', 6 UNION ALL SELECT 'MINGGU', 7
+            ) h
+            LEFT JOIN (
+              SELECT jd.puskesmas_id, jd.layanan_id, jd.hari, COUNT(*) AS jumlah_jadwal,
+                     COUNT(DISTINCT NULLIF(TRIM(jd.nama_dokter), '')) AS jumlah_dokter,
+                     SUM(jd.kapasitas) AS total_kapasitas,
+                     MIN(jd.jam_buka) AS jam_buka_awal, MAX(jd.jam_tutup) AS jam_tutup_akhir
+              FROM {$source}.jadwal jd
+              WHERE jd.status = 'AKTIF'
+              GROUP BY jd.puskesmas_id, jd.layanan_id, jd.hari
+            ) j ON j.puskesmas_id = dp.puskesmas_id AND j.layanan_id = dl.layanan_id AND j.hari = h.hari
+        SQL);
     }
 
     private function quote(string $identifier): string
