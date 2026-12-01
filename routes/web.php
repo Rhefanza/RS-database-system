@@ -9,6 +9,7 @@ use App\Http\Controllers\Officer\CitizenController;
 use App\Http\Controllers\Officer\QueueController;
 use App\Http\Controllers\Officer\ScheduleController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\PublicDashboardController;
 use App\Http\Controllers\PublicPuskesmasController;
 use Illuminate\Support\Facades\Route;
 
@@ -17,6 +18,9 @@ Route::get('/peta-puskesmas', fn () => redirect(route('home').'#peta-surabaya'))
 Route::get('/rekomendasi', [PublicPuskesmasController::class, 'recommendations'])->name('recommendations.index');
 Route::get('/api/antrean-live', [PublicPuskesmasController::class, 'liveQueues'])->middleware('throttle:60,1')->name('api.live-queues');
 Route::get('/puskesmas/{puskesmas}', [PublicPuskesmasController::class, 'show'])->name('puskesmas.show');
+// Dashboard publik: bisa dibuka tanpa login; bagian "Riwayat saya" muncul untuk masyarakat yang login.
+Route::get('/dashboard', [PublicDashboardController::class, 'index'])->name('public.dashboard');
+Route::get('/dashboard/data', [PublicDashboardController::class, 'data'])->middleware('throttle:60,1')->name('public.dashboard.data');
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [AuthController::class, 'create'])->name('login');
