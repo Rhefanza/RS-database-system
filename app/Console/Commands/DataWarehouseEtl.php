@@ -354,6 +354,16 @@ class DataWarehouseEtl extends Command
                   is_cancelled = src.is_cancelled, kapasitas_jadwal = src.kapasitas_jadwal
             SQL, $bindings);
 
+            // Mode penuh: buang fakta yang antrean sumbernya sudah dihapus (misalnya setelah data dummy
+            // dibangun ulang). Upsert saja tidak menghapus baris lama, sehingga angka bisa terhitung ganda.
+            if ($this->option('full')) {
+                $dw->statement(<<<SQL
+                    DELETE f FROM fact_antrean f
+                    LEFT JOIN {$source}.antrean a ON a.antrean_id = f.antrean_id
+                    WHERE a.antrean_id IS NULL
+                SQL);
+            }
+
             // Agregat selalu dibangun ulang dari fakta agar konsisten dengan perubahan status antrean lama.
             $dw->statement('DELETE FROM agg_antrean_harian');
             $dw->statement(<<<'SQL'
@@ -387,6 +397,27 @@ class DataWarehouseEtl extends Command
         $dw->statement('DELETE FROM fact_aktivitas_pasien_bulanan');
         $dw->statement('DELETE FROM fact_utilisasi_jadwal_harian');
         $dw->statement('DELETE FROM fact_cakupan_layanan');
+
+        // Mode penuh: setelah fact turunan kosong, buang baris dimensi yatim (tanggal tanpa antrean,
+        // jadwal dan pasien yang sudah tidak ada di sumber). Tanpa ini F1 tetap membuat kerangka
+        // untuk tanggal dan jadwal lama, dan dim_pasien menyimpan akun yang sudah dihapus.
+        if ($this->option('full')) {
+            $dw->statement(<<<'SQL'
+                DELETE w FROM dim_waktu w
+                WHERE NOT EXISTS (SELECT 1 FROM fact_antrean f WHERE f.waktu_key = w.waktu_key)
+            SQL);
+            $dw->statement(<<<SQL
+                DELETE dj FROM dim_jadwal dj
+                LEFT JOIN {$source}.jadwal j ON j.jadwal_id = dj.jadwal_id
+                WHERE j.jadwal_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM fact_antrean f WHERE f.jadwal_key = dj.jadwal_key)
+            SQL);
+            $dw->statement(<<<SQL
+                DELETE ps FROM dim_pasien ps
+                LEFT JOIN {$source}.akun ak ON ak.akun_id = ps.akun_id
+                WHERE ak.akun_id IS NULL
+            SQL);
+        }
 
         // Puskesmas utama = paling sering dikunjungi; seri => kunjungan terakhir paling baru.
         $dw->statement(<<<SQL

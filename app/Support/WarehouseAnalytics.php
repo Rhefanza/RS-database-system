@@ -53,6 +53,12 @@ class WarehouseAnalytics
         Cache::forever(self::CACHE_VERSION_KEY, (string) microtime(true));
     }
 
+    /** Versi cache saat ini; dipakai juga oleh dashboard publik agar ikut kosong setiap ETL selesai. */
+    public static function cacheVersion(): string
+    {
+        return (string) Cache::get(self::CACHE_VERSION_KEY, '0');
+    }
+
     /**
      * @param  array{tahun?: int|string|null, bulan?: int|string|null, kecamatan?: string|null, layanan?: int|string|null}  $filters
      * @param  int|null  $puskesmasId  ID puskesmas asal (dari tabel aplikasi) untuk dashboard petugas.

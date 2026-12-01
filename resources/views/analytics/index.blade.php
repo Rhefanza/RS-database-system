@@ -13,14 +13,6 @@
     <div>
         <p class="eyebrow">{{ $isOfficer ? 'Petugas / '.($meta['puskesmas'] ?? 'Puskesmas') : 'Admin / Dinas Kesehatan' }}</p>
         <h1>Dashboard analitik</h1>
-        <p>
-            @if ($isOfficer)
-                Analisis antrean khusus puskesmas tempat Anda bertugas.
-            @else
-                Analisis antrean seluruh kecamatan di Surabaya.
-            @endif
-            Data dibaca dari data warehouse <code>{{ $dwName }}</code> (star schema) yang diperbarui oleh proses ETL.
-        </p>
     </div>
     @if ($coverage && $coverage['total'] > 0)
         <span class="count">{{ number_format($coverage['total'], 0, ',', '.') }} fakta · {{ $fmtDate($coverage['awal']) }} – {{ $fmtDate($coverage['akhir']) }}</span>
@@ -59,7 +51,7 @@
         <section class="analytics-kpis" aria-label="Ringkasan">
             <article class="analytics-kpi"><span>Total antrean</span><strong data-kpi="total">–</strong></article>
             <article class="analytics-kpi"><span>Pasien unik</span><strong data-kpi="pasien">–</strong></article>
-            <article class="analytics-kpi analytics-kpi-liquid"><span>Selesai dilayani</span><div class="analytics-liquid" data-chart="liquid"></div></article>
+            <article class="analytics-kpi"><span>Selesai dilayani</span><strong data-kpi="persen_selesai">–</strong></article>
             <article class="analytics-kpi"><span>Dibatalkan</span><strong data-kpi="persen_batal">–</strong></article>
             <article class="analytics-kpi"><span>Utilisasi kapasitas</span><strong data-kpi="persen_utilisasi">–</strong></article>
         </section>
@@ -113,15 +105,6 @@
             <section class="panel analytics-card analytics-wide">
                 <header><div><p class="eyebrow">Peringkat</p><h2>{{ $isOfficer ? 'Jadwal' : 'Puskesmas' }} utilisasi terendah</h2></div></header>
                 <div class="analytics-table-chart" data-chart="rankingLow"></div>
-            </section>
-
-            <section class="panel analytics-card analytics-notes">
-                <h2>Catatan membaca data</h2>
-                <ul>
-                    <li>Utilisasi = antrean yang tidak dibatalkan ÷ kapasitas slot jadwal (jadwal × tanggal) yang memiliki antrean. Kapasitas diambil sekali per slot, bukan dijumlah per antrean.</li>
-                    <li>Data warehouse hanya menyimpan status akhir antrean, sehingga dashboard tidak menampilkan alur pemanggilan maupun rata-rata waktu tunggu.</li>
-                    <li>Status aktif (WAITING/CALLED/SERVING) pada tanggal yang sudah lewat berarti antrean belum dituntaskan sebelum dibersihkan aplikasi.</li>
-                </ul>
             </section>
         </div>
     </div>
@@ -193,7 +176,7 @@
                 document.querySelector('[data-kpi="pasien"]').textContent = fmt(kpi.pasien);
                 document.querySelector('[data-kpi="persen_batal"]').textContent = pct(kpi.persen_batal);
                 document.querySelector('[data-kpi="persen_utilisasi"]').textContent = pct(kpi.persen_utilisasi);
-                draw('liquid', { type: 'liquid', percent: kpi.persen_selesai / 100, shape: 'circle' });
+                document.querySelector('[data-kpi="persen_selesai"]').textContent = pct(kpi.persen_selesai);
 
                 const empty = kpi.total === 0;
                 emptyNotice.hidden = !empty;
