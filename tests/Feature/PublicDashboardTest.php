@@ -103,13 +103,18 @@ class PublicDashboardTest extends TestCase
         $this->get(route('my-queues.history'))->assertRedirect(route('login'));
     }
 
-    public function test_login_page_hides_demo_passwords_until_toggled(): void
+    public function test_login_page_offers_demo_roles_that_fill_the_form(): void
     {
         $this->get(route('login'))
             ->assertOk()
-            ->assertSee('Tampilkan kata sandi')
-            ->assertSee('data-demo-toggle', false)
-            ->assertDontSee('admin@puskesmas.test / password');
+            ->assertSee('Coba dengan akun demo')
+            ->assertSeeInOrder(['Admin / Dinkes', 'Petugas', 'Masyarakat'])
+            ->assertSee('data-demo-email="admin@puskesmas.test"', false)
+            ->assertSee('data-demo-email="petugas_asemrowo@test"', false)
+            ->assertSee('data-demo-email="masyarakat1@puskesmas.test"', false)
+            // Kata sandi tidak ditulis sebagai teks yang terlihat; fitur tampilkan kata sandi sudah dihapus.
+            ->assertDontSee('admin@puskesmas.test / password')
+            ->assertDontSee('data-demo-toggle', false);
     }
 
     public function test_public_dashboard_shows_friendly_notice_when_warehouse_is_unavailable(): void

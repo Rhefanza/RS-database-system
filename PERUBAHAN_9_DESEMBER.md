@@ -9,7 +9,7 @@ gudang data (OLAP), riwayat kunjungan, dan jadwal layanan.
 |---|---|---|
 | 1 | Kategori "puskesmas lebih sepi" memakai ambang 30/70 | Diganti menjadi **"Puskesmas dengan tingkat keramaian terendah"**: berupa peringkat (#1, #2, …) dengan persentase kuota terisi, tanpa label "Sepi". |
 | 2 | Riwayat masyarakat kosong dan bercampur dengan dashboard | Riwayat dipindah ke **tab sendiri per pasien**: menu "Riwayat kunjungan". |
-| 3 | Kata sandi akun dummy terlihat di halaman login | Kata sandi disembunyikan (`••••••••`) dan ada tombol **Tampilkan/Sembunyikan kata sandi**. |
+| 3 | Kata sandi akun dummy terlihat di halaman login | Kata sandi tidak lagi tertulis. Panel **"Coba dengan akun demo"** berisi tombol per peran yang mengisi email dan kata sandi otomatis. |
 | 4 | Istilah "pasien unik" | Diganti menjadi **"Jumlah pasien"** (satu orang dihitung sekali). |
 | 5 | Donut status antrean redundan dan berbahasa Inggris | Donut dihapus. Gudang data hanya memuat **status final** (Selesai, Dibatalkan). |
 | 6 | Drill-down wilayah | Batang kecamatan bisa **diklik langsung** untuk melihat puskesmas di kecamatan itu. |
@@ -51,8 +51,9 @@ gudang data (OLAP), riwayat kunjungan, dan jadwal layanan.
 - Hasilnya dibagi per halaman, 15 baris per halaman.
 
 ## 3. Halaman login
-- Kotak "Akun dummy" menyembunyikan kata sandi secara default.
-- Tombol **Tampilkan kata sandi** (`aria-pressed`) membuka dan menutup tampilan kata sandi.
+- Panel lipat **"Coba dengan akun demo"** berisi tombol **Admin / Dinkes**, **Petugas**, dan **Masyarakat**.
+- Menekan salah satu tombol mengisi email dan kata sandi di form, menandai tombol itu (`aria-pressed`), lalu memindahkan fokus ke tombol **Masuk**. Form tidak terkirim otomatis.
+- Kata sandi tidak ditampilkan sebagai teks. Fitur tampilkan/sembunyikan kata sandi dihapus.
 
 ## 4. Gudang data (ETL `dw:etl`)
 
@@ -152,7 +153,7 @@ php artisan test
 ## Tes
 42 tes lulus. Tes baru dan tes yang diubah:
 - Halaman riwayat kunjungan: filter, akses ditolak untuk admin, dan tamu diarahkan ke login.
-- Halaman login tidak menampilkan kata sandi.
+- Halaman login berisi tombol akun demo per peran dan tidak menampilkan kata sandi.
 - Payload dashboard admin dan publik: KPI, heatmap jam, kuota terisi per layanan, dan tidak ada lagi status aktif/donut.
 - Petugas bisa menambah sesi sore di hari yang sama, dan jadwal dengan jam bertabrakan ditolak.
 - Pasien bisa mengambil antrean pagi dan sore di hari yang sama, dengan nomor antrean terpisah.
