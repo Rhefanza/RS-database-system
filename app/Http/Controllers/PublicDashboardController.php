@@ -11,8 +11,8 @@ use Throwable;
 /**
  * Dashboard untuk masyarakat dan pengunjung umum (tanpa login).
  *
- * Bagian umum (keramaian per hari, jadwal layanan, puskesmas yang lebih sepi) terbuka untuk siapa pun.
- * Bagian "Riwayat saya" hanya dikirim untuk akun MASYARAKAT yang login, dan hanya berisi data akun itu sendiri.
+ * Semua bagian (keramaian per hari, jadwal layanan, puskesmas dengan keramaian terendah) terbuka untuk siapa pun.
+ * Riwayat pribadi pasien ada di halaman terpisah (route my-queues.history).
  */
 class PublicDashboardController extends Controller
 {
@@ -32,7 +32,6 @@ class PublicDashboardController extends Controller
             'dwError' => $error,
             'isOfficer' => false,
             'isPublic' => true,
-            'isCitizen' => $request->user()?->role === 'MASYARAKAT',
             'dataUrl' => route('public.dashboard.data'),
             'initialFilters' => $request->only(['puskesmas', 'layanan']),
         ]);
@@ -46,12 +45,7 @@ class PublicDashboardController extends Controller
         ]);
 
         try {
-            $dashboard = new PublicDashboard($filters);
-            $payload = $dashboard->payload();
-            $user = $request->user();
-            $payload['personal'] = $user?->role === 'MASYARAKAT' ? $dashboard->personal((int) $user->akun_id) : null;
-
-            return response()->json($payload);
+            return response()->json((new PublicDashboard($filters))->payload());
         } catch (Throwable $exception) {
             report($exception);
 

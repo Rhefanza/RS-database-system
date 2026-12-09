@@ -23,6 +23,22 @@ dim_jadwal ── F1 fact_utilisasi_jadwal_harian ── dim_puskesmas ── F3
 
 ---
 
+## Dimensi baru: `dim_jam`
+
+Dipakai oleh `fact_antrean` (kolom `jam_key`) untuk melihat jam ramai.
+
+| Kolom | Keterangan |
+|---|---|
+| `jam_key` | 0–23, jam saat antrean diambil (`HOUR(antrean.created_at)`) |
+| `label_jam` | Contoh `07.00–07.59` |
+| `bagian_hari` | Pagi (< 11), Siang (< 15), Sore (< 18), Malam |
+
+`dim_jadwal` juga punya kolom `status`, `tanggal_mulai`, dan `sesi`. `sesi` bernilai PAGI atau SORE dengan batas 14.30, mengikuti jam pelayanan puskesmas Surabaya: pagi 07.30–14.30, sore 14.30–17.30.
+
+> **Hanya status final.** Data warehouse tidak real time, jadi ETL hanya memuat antrean **COMPLETED** dan **CANCELLED**. Status sementara (WAITING, CALLED, SERVING) tidak dimuat.
+
+---
+
 ## Dimensi baru: `dim_pasien`
 
 Dipakai oleh F2. Isinya hanya akun dengan role `MASYARAKAT` dari `rujuk_uts.akun`, dengan perubahan ditimpa (SCD tipe 1).
@@ -43,7 +59,7 @@ Dipakai oleh F2. Isinya hanya akun dengan role `MASYARAKAT` dari `rujuk_uts.akun
 ## F1. `fact_utilisasi_jadwal_harian`
 
 ### Grain dan sumber
-- **1 baris = 1 jadwal pada 1 tanggal.** Tanggal diambil dari `dim_waktu` yang harinya cocok dengan hari jadwal.
+- **1 baris = 1 jadwal pada 1 tanggal.** Tanggal diambil dari `dim_waktu` yang harinya cocok dengan hari jadwal. Hanya jadwal **AKTIF** yang dihitung, dan hanya mulai dari `tanggal_mulai` jadwal. Slot yang sudah punya antrean selalu ikut dihitung.
 - **Hari tanpa pendaftar tetap dicatat** dengan nilai 0. Tabel `fact_antrean` tidak bisa menunjukkan hal ini, karena hanya punya baris kalau ada antrean.
 - Sumber: `fact_antrean` (jumlah antrean) dan `dim_jadwal` (kapasitas).
 
@@ -54,7 +70,7 @@ Dipakai oleh F2. Isinya hanya akun dengan role `MASYARAKAT` dari `rujuk_uts.akun
 | `kapasitas` | Kapasitas jadwal |
 | `jumlah_daftar` | Semua antrean (selesai + dibatalkan) |
 | `jumlah_selesai`, `jumlah_batal` | Antrean per status akhir |
-| `jumlah_terisi` | `jumlah_daftar − jumlah_batal` (slot yang benar-benar terpakai) |
+| `jumlah_terisi` | `jumlah_daftar − jumlah_batal − jumlah_kedaluwarsa`, yaitu slot yang benar-benar terpakai. Kedaluwarsa adalah antrean belum final yang tanggalnya sudah lewat |
 | `sisa_kuota` | `MAX(kapasitas − terisi, 0)` |
 | `kelebihan_permintaan` | `MAX(terisi − kapasitas, 0)` |
 | `persen_utilisasi` | `terisi ÷ kapasitas × 100` |
@@ -65,8 +81,8 @@ Dipakai oleh F2. Isinya hanya akun dengan role `MASYARAKAT` dari `rujuk_uts.akun
 - Menemukan jadwal atau hari yang **selalu padat** (perlu tambah kapasitas) atau **selalu sepi** (kapasitas berlebih).
 - **Memperbaiki penghitungan kapasitas ganda** di `agg_antrean_harian`. Tabel itu memakai status sebagai bagian primary key, sehingga kapasitas yang sama muncul di beberapa baris dan ikut terjumlah lebih dari sekali kalau di-SUM. Di F1, kapasitas hanya muncul satu kali per baris sehingga aman dijumlahkan.
 
-### Keterbatasan
-Kapasitas yang dipakai adalah kapasitas jadwal saat ETL dijalankan, karena riwayat perubahan kapasitas tidak tersimpan di database aplikasi.
+### Kapasitas
+Kapasitas diambil dari **kapasitas saat antrean didaftarkan** (`kapasitas_saat_daftar` di `fact_antrean`). Untuk slot tanpa antrean, dipakai kapasitas jadwal di `dim_jadwal`. Saat ETL diulang, nilai kapasitas yang sudah tersimpan tidak ditimpa, supaya perubahan kapasitas jadwal di kemudian hari tidak mengubah data lama.
 
 ---
 
@@ -143,101 +159,59 @@ Urutan di dalam satu transaksi (`app/Console/Commands/DataWarehouseEtl.php`):
 
 ---
 
-## Dashboard admin (`/admin/analitik`)
+## Dashboard admin dan petugas (`/admin/analitik`, `/pengelola/analitik`)
 
-Dashboard admin berupa **satu halaman** yang dibagi menjadi 6 bagian berjudul, dengan navigasi cepat di bagian atas. Satu baris filter (tahun, bulan, kecamatan, layanan) berlaku untuk semua bagian, kecuali bagian yang diberi catatan.
+Admin dan petugas memakai halaman yang sama (`resources/views/analytics/index.blade.php`). Satu baris filter (tahun, bulan, kecamatan, layanan) berlaku untuk semua komponen. Untuk petugas, data **otomatis dibatasi ke puskesmas tempat ia bertugas**, filter kecamatan dan bagian wilayah disembunyikan, dan peringkatnya per jadwal, bukan per puskesmas.
 
-| # | Bagian | Komponen | Bentuk | Sumber | Gunanya |
-|---|---|---|---|---|---|
-| 1 | **Ringkasan** | Total antrean, % selesai, % dibatalkan, utilisasi kapasitas, cakupan layanan | 5 stat tile | `agg_antrean_harian`, **F1**, **F3** | Kondisi kota dalam sekali lihat |
-| 2 | **Tren antrean** | Antrean selesai dan dibatalkan per hari, minggu, atau bulan (menyesuaikan panjang rentang) | Line chart, 2 seri | `agg_antrean_harian` | Melihat lonjakan dan penurunan |
-| 3 | **Per wilayah** | Antrean per kecamatan, bisa di-drill ke puskesmas | Bar horizontal + tombol drill-down | `agg_antrean_harian` | Wilayah dengan beban terbesar |
-| 4 | **Kapasitas & hari sibuk** | Utilisasi per hari × layanan | Heatmap (tabel berwarna) | **F1** | Pola hari padat atau sepi per layanan |
-| | | Utilisasi per layanan, dengan label *Sepi* (< 30%) atau *Padat* (> 85%) | Meter list | **F1** | Layanan mana yang kapasitasnya perlu diubah |
-| 5 | **Cakupan layanan** | Jumlah hari buka per minggu, per kecamatan × layanan (per puskesmas kalau satu kecamatan dipilih) | Heatmap (tabel berwarna) | **F3** | Wilayah yang kekurangan layanan |
-| | | Daftar puskesmas × layanan yang belum punya jadwal aktif | Tabel | **F3** | Daftar tindak lanjut |
-| 6 | **Pasien** | Pasien aktif, pasien baru, kunjungan per pasien | 3 stat tile | **F2** | Adopsi aplikasi |
-| | | Pasien aktif dan pasien baru per bulan | Line chart, 2 seri | **F2** | Pertumbuhan pengguna |
-
-### Aturan visual yang dipakai
-- **Warna seri** (selesai/dibatalkan, pasien aktif/baru): `#009690` dan `#d4661a`. Keduanya sudah lolos validasi palet, termasuk untuk pembaca buta warna. Teal bawaan aplikasi (`#238689`) tidak dipakai untuk seri karena terlalu pucat dan gagal cek chroma.
-- **Heatmap** memakai satu warna dari terang ke gelap dalam 5 tingkat (`#78c3bb` → `#084c4e`) dengan **batas tetap**: utilisasi per 20%, dan cakupan 1 sampai ≥ 5 hari. Dengan batas tetap, arti sebuah warna tidak berubah saat filter diganti. Sel tanpa jadwal ditampilkan abu-abu dengan tanda "–".
-- **Status** Sepi/Padat ditampilkan dengan ikon dan teks, tidak hanya warna.
-- **Tidak ada chart dua sumbu Y.** Setiap heatmap dan meter list berbentuk tabel atau daftar HTML, sehingga angkanya tetap terbaca tanpa perlu tooltip.
+| # | Komponen | Bentuk | Sumber | Gunanya |
+|---|---|---|---|---|
+| 1 | Total antrean, **Jumlah pasien** (1 orang dihitung sekali), % selesai, % dibatalkan, **Kuota terisi** ("X dari Y kuota") | 5 stat tile | `agg_antrean_harian`, `fact_antrean`, **F1** | Kondisi dalam sekali lihat |
+| 2 | Tren antrean per status (Selesai, Dibatalkan) per hari, minggu, atau bulan | Line chart | `agg_antrean_harian` | Melihat lonjakan dan penurunan |
+| 3 | Antrean per kecamatan, **klik batangnya** untuk drill-down ke puskesmas (admin saja) | Bar horizontal HTML | `agg_antrean_harian` | Wilayah dengan beban terbesar |
+| 4 | Antrean per layanan, bertumpuk menurut status akhir | Bar bertumpuk | `agg_antrean_harian` | Layanan paling banyak dipakai |
+| 5 | **Kuota terisi per layanan**: terisi dibanding sisa kuota | Bar HTML + legenda | **F1** | Layanan mana yang kuotanya perlu diubah |
+| 6 | **Jam paling padat setiap hari**: rata-rata antrean per jam × hari, ditambah jam puncak tiap hari | Heatmap (tabel berwarna) | `fact_antrean` + `dim_jam` | Mengatur petugas loket di jam ramai |
+| 7 | 10 puskesmas (petugas: 10 jadwal) dengan kuota terisi tertinggi dan terendah | 2 tabel | **F1** | Dasar menambah atau mengurangi kapasitas |
 
 ### Yang dihapus dari dashboard lama
 | Komponen lama | Alasan | Penggantinya |
 |---|---|---|
-| "Kapasitas vs utilisasi" (batang + garis, dua sumbu Y) | Dua skala yang disejajarkan sembarang bisa terlihat seperti ada korelasi | Meter list utilisasi per layanan |
-| Liquid gauge "Selesai dilayani" | Sifatnya dekoratif | Stat tile % selesai |
-| Donut "Status antrean" | Datanya hanya berisi 2 status | Stat tile % dibatalkan |
-| "Hari dan sesi terpadat" | Semua jadwal bersesi pagi, jadi pengelompokan per sesi tidak menambah informasi | Heatmap hari × layanan |
-| Dua tabel ranking (tertinggi dan terendah) | Isinya duplikat, dan utilisasi antarpuskesmas hampir sama | Heatmap dan meter list |
+| "Kapasitas vs utilisasi" (batang + garis, dua sumbu Y) | Dua skala yang disejajarkan sembarang membingungkan | Kuota terisi per layanan |
+| Donut "Status antrean" | Redundan dengan antrean per layanan, dan OLAP hanya berisi status final | – |
+| "Hari dan sesi terpadat" | Kurang rinci | Heatmap jam × hari |
+| Label status "Aktif" | Data warehouse tidak real time | Hanya Selesai dan Dibatalkan |
 
-### Definisi utilisasi
-**Utilisasi = antrean yang tidak dibatalkan ÷ kapasitas semua slot jadwal × tanggal (dari F1), termasuk slot tanpa pendaftar.** Definisi sebelumnya hanya menghitung slot yang punya antrean, sehingga angkanya lebih tinggi dari kenyataan. Definisi ini dipakai di dashboard admin maupun petugas.
+### Definisi kuota terisi (utilisasi)
+**Kuota terisi = Σ `jumlah_terisi` ÷ Σ `kapasitas` dari F1.** Slot jadwal aktif tanpa pendaftar ikut dihitung sebagai kuota kosong, sedangkan jadwal NONAKTIF tidak dihitung.
 
 ---
 
-## Dashboard petugas (`/pengelola/analitik`)
+## Dashboard masyarakat dan umum (`/dashboard`)
 
-Dashboard petugas juga berupa **satu halaman** dengan 5 bagian berjudul. Semua data **otomatis dibatasi ke puskesmas tempat petugas bertugas**, dan filternya hanya tahun, bulan, dan layanan (tanpa kecamatan).
+Dashboard ini **bisa dibuka tanpa login**, dengan filter **puskesmas** dan **layanan**. Keramaian dihitung dari antrean **4 minggu terakhir** di data warehouse.
 
-| # | Bagian | Komponen | Bentuk | Sumber | Gunanya |
-|---|---|---|---|---|---|
-| 1 | **Ringkasan** | Total antrean (+ % selesai), utilisasi kapasitas, % dibatalkan, slot layanan per minggu (+ total kapasitas mingguan) | 4 stat tile | `agg_antrean_harian`, **F1**, **F3** | Kondisi puskesmas dalam sekali lihat |
-| 2 | **Tren antrean** | Antrean selesai dan dibatalkan per hari, minggu, atau bulan | Line chart, 2 seri | `agg_antrean_harian` | Pola harian puskesmas |
-| 3 | **Jadwal & utilisasi** | Satu baris per jadwal: hari, layanan, dokter, kapasitas, rata-rata terisi per hari buka, % batal, dan **meter utilisasi** dengan label *Sepi*/*Padat*. Bisa diurutkan dengan klik judul kolom | Tabel + meter per baris | **F1** | Dasar menaikkan atau menurunkan kapasitas jadwal |
-| 4 | **Cakupan layanan per hari** | Grid layanan × hari (Senin–Minggu). Sel berisi total kapasitas hari itu; sel “–” berarti belum buka. Di bawahnya tercantum layanan yang belum punya jadwal sama sekali | Heatmap (tabel berwarna, bin per 25 slot) | **F3** | Hari yang belum punya layanan tertentu |
-| 5 | **Pasien perlu perhatian** | 10 pasien dengan rasio pembatalan tertinggi, dari pasien yang puskesmas utamanya puskesmas ini (minimal 5 kunjungan) | Tabel | **F2** + `dim_pasien` | Daftar follow-up pasien yang sering membatalkan |
+| # | Bagian | Komponen | Bentuk | Sumber |
+|---|---|---|---|---|
+| 1 | **Ringkasan** | Tingkat keramaian (% kuota terisi), hari paling sepi, **slot layanan buka per minggu** (kombinasi layanan × hari) | 3 stat tile | **F1**, **F3** |
+| 2 | **Kapan sebaiknya datang** | Satu bar per hari berisi % kuota terisi, rata-rata antrean, dan **jam paling padat** hari itu | Meter list | **F1**, `fact_antrean` + `dim_jam` |
+| 3 | **Jadwal layanan per hari** | Grid layanan × hari (kuota atau jumlah puskesmas yang buka) | Heatmap | **F3** |
+| 4 | **Puskesmas dengan tingkat keramaian terendah** | **Peringkat** (#1, #2, …) puskesmas dengan kuota terisi terendah, beserta link ke halaman detail | Daftar kartu + meter | **F1** |
 
-Komponen lama yang diganti: liquid gauge, chart dua sumbu "Kapasitas vs utilisasi", donut status, chart hari × sesi, chart antrean per layanan, dan dua tabel ranking. Kedua tabel ranking digabung menjadi satu tabel jadwal yang bisa diurutkan.
+Bagian 4 berupa urutan, bukan ambang tetap, jadi tidak ada label "Sepi". Riwayat pribadi tidak lagi ada di dashboard ini, tetapi dipindah ke tab **Riwayat kunjungan** (`/riwayat-kunjungan`) yang membaca database aplikasi dan hanya bisa dibuka oleh akun masyarakat itu sendiri.
+
+---
 
 ## Struktur kode dashboard
 
 | File | Isi |
 |---|---|
-| `app/Support/WarehouseAnalytics.php` | Query OLAP admin dan petugas. `payload()` mengembalikan data sesuai role |
-| `app/Support/PublicDashboard.php` | Query dashboard publik (4 minggu terakhir) dan `personal()` untuk riwayat masyarakat |
-| `app/Http/Controllers/AnalyticsDashboardController.php` | Memilih view `analytics.admin` atau `analytics.officer`, dan endpoint JSON `/…/analitik/data` |
+| `app/Support/WarehouseAnalytics.php` | Query OLAP admin dan petugas (`payload()`) |
+| `app/Support/PublicDashboard.php` | Query dashboard publik (4 minggu terakhir) |
+| `app/Http/Controllers/AnalyticsDashboardController.php` | View `analytics.index` dan endpoint JSON `/…/analitik/data` |
 | `app/Http/Controllers/PublicDashboardController.php` | Halaman `/dashboard` dan endpoint JSON `/dashboard/data` (tanpa login, dibatasi 60 permintaan per menit) |
-| `resources/views/analytics/layout.blade.php` | Kerangka bersama: judul, pemberitahuan DW, baris filter, navigasi bagian, dan helper JavaScript (`window.Dashboard`) |
-| `resources/views/analytics/admin.blade.php` | Bagian-bagian dashboard admin |
-| `resources/views/analytics/officer.blade.php` | Bagian-bagian dashboard petugas |
-| `resources/views/analytics/public.blade.php` | Bagian-bagian dashboard masyarakat dan umum |
+| `resources/views/analytics/index.blade.php` | Dashboard admin dan petugas |
+| `resources/views/analytics/layout.blade.php`, `public.blade.php` | Kerangka dan isi dashboard publik |
 
-Semua hasil query di-cache per kombinasi filter dan otomatis dikosongkan setiap kali `dw:etl` selesai. Riwayat pribadi di-cache per akun.
+Semua hasil query di-cache per kombinasi filter dan otomatis dikosongkan setiap kali `dw:etl` selesai.
 
-## Dashboard masyarakat dan umum (`/dashboard`)
-
-Dashboard ini **bisa dibuka tanpa login** dan tersedia lewat menu **Dashboard** di navigasi tamu maupun masyarakat. Filternya: **puskesmas** (dikelompokkan per kecamatan) dan **layanan**. Keramaian dihitung dari antrean **4 minggu terakhir** yang ada di data warehouse.
-
-| # | Bagian | Komponen | Bentuk | Sumber | Gunanya |
-|---|---|---|---|---|---|
-| 1 | **Ringkasan** | Tingkat keramaian (Sepi/Sedang/Ramai + % kuota terisi), hari paling sepi, jumlah jadwal layanan per minggu | 3 stat tile | **F1**, **F3** | Gambaran cepat sebelum berangkat |
-| 2 | **Kapan sebaiknya datang** | Satu bar per hari (Senin–Minggu) berisi % kuota terisi, label keramaian, dan rata-rata antrean per hari. Hari tanpa jadwal ditandai "Tidak ada jadwal" | Meter list | **F1** | Memilih hari yang sepi |
-| 3 | **Jadwal layanan per hari** | Grid layanan × hari. Kalau satu puskesmas dipilih, sel berisi kuota hari itu; kalau seluruh kota, sel berisi jumlah puskesmas yang buka | Heatmap (tabel berwarna) | **F3** | Mengetahui hari layanan dibuka |
-| 4 | **Puskesmas yang lebih sepi** | 5 puskesmas dengan kuota terisi terendah (untuk layanan terpilih, selain puskesmas yang sedang dilihat), masing-masing dengan link ke halaman detail | Daftar kartu + meter | **F1** | Pindah ke puskesmas lain yang lebih sepi. **Tetap tampil** walau layanan tidak buka di puskesmas terpilih |
-| 5 | **Riwayat saya** | Total kunjungan, selesai, dibatalkan · kunjungan per bulan · layanan yang sering dipakai · tombol "Lihat keramaian puskesmas utama saya" dan link ke antrean aktif | 3 stat tile + column chart + bar list | **F2**, `dim_pasien`, `fact_antrean` | Riwayat pribadi |
-
-**Label keramaian** untuk pengunjung: *Sepi* < 30%, *Sedang* 30–70%, *Ramai* > 70% kuota terisi. Labelnya selalu memakai ikon dan teks. Batas ini sengaja berbeda dari label kapasitas petugas (*Sepi* < 30%, *Padat* > 85%), karena tujuannya juga berbeda: pengunjung mencari waktu datang, sedangkan petugas mengatur kapasitas.
-
-**Privasi:**
-- Bagian 1–4 hanya berisi angka agregat per puskesmas, layanan, dan hari. Tidak ada data pasien.
-- Bagian 5 hanya dikirim untuk akun **MASYARAKAT** yang login, dan hanya berisi data akun itu sendiri (dicari lewat `dim_pasien.akun_id`). Tamu melihat ajakan untuk masuk, sedangkan admin dan petugas tidak mendapat bagian ini.
-- Kalau data warehouse belum siap, pengunjung melihat pesan "Dashboard belum tersedia" tanpa detail teknis.
-
----
-
-## Catatan tentang data saat ini
-
-Data saat ini berasal dari generator dummy, sehingga beberapa chart terlihat datar:
-
-- Utilisasi per puskesmas hanya berkisar **18,9%–20,3%**, dan **tidak ada jadwal yang pernah penuh**. Semua kapasitas jadwal bernilai 50.
-- **Utilisasi hari Selasa sekitar 0,4%**, sedangkan hari lain sekitar 20%. Ini terlihat jelas di heatmap dan perlu dicek di generator data dummy.
-- Hanya ada 1 jadwal di hari Rabu, dan tidak ada jadwal di akhir pekan.
-- Data pasien hanya 80 orang dengan sekitar 2.000 kunjungan per pasien per bulan, dan semuanya tercatat sebagai pasien baru di bulan September.
-- **Puskesmas Asemrowo menerima sekitar 8.900 antrean**, sedangkan puskesmas lain sekitar 5.400. Akibatnya, puskesmas utama **ke-80 pasien adalah Asemrowo**, sehingga bagian "Pasien perlu perhatian" hanya berisi data di dashboard petugas Asemrowo, dan bagian Pasien di dashboard admin bernilai 0 untuk kecamatan lain.
-- **91 pasangan puskesmas × layanan belum punya jadwal aktif** (cakupan layanan 51%).
-
-Supaya dashboard benar-benar menunjukkan perbedaan, generator data dummy sebaiknya dibuat lebih bervariasi: permintaan per puskesmas dan per hari yang berbeda-beda, kapasitas jadwal yang tidak seragam, serta lebih banyak pasien dengan kunjungan yang lebih jarang.
+Rincian perubahan terakhir ada di [PERUBAHAN_9_DESEMBER.md](PERUBAHAN_9_DESEMBER.md).

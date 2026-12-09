@@ -32,7 +32,7 @@ class AnalyticsDashboardController extends Controller
             $error = $exception->getMessage();
         }
 
-        return view($isOfficer ? 'analytics.officer' : 'analytics.admin', [
+        return view('analytics.index', [
             'meta' => $meta,
             'dwError' => $error,
             'isOfficer' => $isOfficer,

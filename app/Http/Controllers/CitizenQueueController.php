@@ -25,6 +25,40 @@ class CitizenQueueController extends Controller
         return view('queues.mine', compact('queues'));
     }
 
+    /**
+     * Riwayat kunjungan milik pasien yang login, dibaca langsung dari database aplikasi
+     * (bukan data warehouse) sehingga antrean baru langsung terlihat tanpa menunggu ETL.
+     */
+    public function history(Request $request): View
+    {
+        $akunId = $request->user()->akun_id;
+        $status = $request->query('status');
+        $statuses = ['COMPLETED' => 'Selesai', 'CANCELLED' => 'Dibatalkan', 'AKTIF' => 'Masih aktif'];
+
+        $queues = Queue::with('schedule.puskesmas', 'schedule.service')
+            ->where('akun_id', $akunId)
+            ->when($status === 'AKTIF', fn ($query) => $query->active())
+            ->when(in_array($status, ['COMPLETED', 'CANCELLED'], true), fn ($query) => $query->where('status_antrean', $status))
+            ->orderByDesc('tanggal_daftar')
+            ->orderByDesc('antrean_id')
+            ->paginate(15)
+            ->withQueryString();
+
+        $summary = Queue::where('akun_id', $akunId)
+            ->selectRaw("COUNT(*) AS total,
+                SUM(status_antrean = 'COMPLETED') AS selesai,
+                SUM(status_antrean = 'CANCELLED') AS batal,
+                MAX(CASE WHEN status_antrean = 'COMPLETED' THEN tanggal_daftar END) AS terakhir")
+            ->first();
+
+        return view('queues.history', [
+            'queues' => $queues,
+            'summary' => $summary,
+            'statuses' => $statuses,
+            'status' => array_key_exists((string) $status, $statuses) ? $status : null,
+        ]);
+    }
+
     public function store(Request $request, Schedule $schedule): RedirectResponse
     {
         $validated = $request->validate(['tanggal_daftar' => ['required', 'date', 'after_or_equal:today']]);
