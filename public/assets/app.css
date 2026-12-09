@@ -296,6 +296,8 @@ input:focus,select:focus,textarea:focus{border-color:var(--dark-cyan);outline:3p
 .analytics-card header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px}
 .analytics-card h2{font-size:24px;margin:0}
 .analytics-chart{position:relative;height:300px}.analytics-chart-tall{height:340px}
+.analytics-grid>.analytics-card-fill{align-self:stretch;display:flex;flex-direction:column}
+.analytics-chart-fill{flex:1 1 auto;height:auto;min-height:300px}
 .analytics-table-wrap{overflow-x:auto}
 .analytics-table{width:100%;border-collapse:collapse;font-size:12px}
 .analytics-table th{text-align:left;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);padding:8px 10px;white-space:nowrap}
@@ -397,8 +399,10 @@ input:focus,select:focus,textarea:focus{border-color:var(--dark-cyan);outline:3p
 .bar-legend span{display:inline-flex;align-items:center;gap:.35rem}
 .bar-swatch{display:inline-block;width:12px;height:12px;border-radius:3px;background:#d9ecea}
 .bar-swatch.is-filled{background:#238689}
-.hour-peaks{display:flex;flex-wrap:wrap;gap:.4rem .9rem;margin:0 0 .75rem;font-size:.82rem;color:var(--muted)}
-.hour-peaks strong{color:var(--ink)}
+.ranking-table{font-size:.88rem}
+.ranking-table th{background:var(--surface-muted,#f4f6f5)}
+.ranking-table th,.ranking-table td{padding:.7rem .9rem;white-space:nowrap}
+.ranking-table tbody tr:hover{background:#f7faf9}
 .hour-heat{width:100%;border-collapse:separate;border-spacing:3px;font-size:.78rem;font-variant-numeric:tabular-nums}
 .hour-heat th{font-weight:700;color:var(--muted);text-align:center;padding:.25rem}
 .hour-heat tbody th{text-align:left;color:var(--ink)}
