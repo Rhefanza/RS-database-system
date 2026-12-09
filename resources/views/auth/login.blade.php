@@ -13,7 +13,6 @@
         {{-- Akun demo: menekan salah satu peran mengisi email dan kata sandi di form, lalu pengguna menekan "Masuk". --}}
         <details class="demo-box" data-demo-accounts>
             <summary>Coba dengan akun demo</summary>
-            <p>Pilih peran untuk mengisi email dan kata sandi secara otomatis, lalu tekan <strong>Masuk</strong>.</p>
             <div class="demo-roles">
                 @foreach ([
                     ['label' => 'Admin / Dinkes', 'email' => 'admin@puskesmas.test'],

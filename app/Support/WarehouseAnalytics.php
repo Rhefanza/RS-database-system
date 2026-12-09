@@ -355,7 +355,7 @@ class WarehouseAnalytics
         ];
     }
 
-    /** Admin: puskesmas dengan utilisasi tertinggi dan terendah. */
+    /** Admin: puskesmas dengan kuota terisi tertinggi dan terendah. */
     private function puskesmasRanking(string $slotFrom, array $bindings): array
     {
         $rows = $this->dw->select(

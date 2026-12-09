@@ -63,7 +63,7 @@
             <button class="button primary" type="submit">Terapkan</button>
             <button class="button ghost" type="button" data-analytics-reset>Reset</button>
         </div>
-        <p class="analytics-muted analytics-filter-note" data-analytics-status aria-live="polite">Filter berlaku untuk semua bagian di bawah, kecuali yang diberi catatan.</p>
+        <p class="analytics-muted analytics-filter-note" data-analytics-status aria-live="polite"></p>
     </form>
 
     <nav class="dash-toc" aria-label="Bagian dashboard">@yield('toc')</nav>

@@ -131,7 +131,7 @@
             const single = schedule.mode === 'puskesmas';
             document.querySelector('[data-schedule-note]').textContent = single
                 ? 'Angka = kuota antrean layanan pada hari itu. “–” = layanan tidak buka. Berdasarkan jadwal aktif terbaru.'
-                : `Angka = jumlah puskesmas (dari ${fmt(schedule.total_puskesmas)}) yang membuka layanan pada hari itu. Pilih satu puskesmas untuk melihat jadwalnya.`;
+                : '';
             const total = Math.max(1, schedule.total_puskesmas);
             document.querySelector('[data-heatmap="schedule"]').innerHTML = D.heatTable(schedule.days, schedule.services, 'Layanan', (service, day) => {
                 const cell = byKey[`${service}|${day}`];
