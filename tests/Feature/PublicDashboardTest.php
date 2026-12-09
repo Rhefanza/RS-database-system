@@ -4,6 +4,9 @@ namespace Tests\Feature;
 
 use App\Models\District;
 use App\Models\Puskesmas;
+use App\Models\Queue;
+use App\Models\Schedule;
+use App\Models\Service;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -23,7 +26,8 @@ class PublicDashboardTest extends TestCase
         $this->get(route('public.dashboard'))
             ->assertOk()
             ->assertSee('Kapan puskesmas sepi?')
-            ->assertSee('untuk melihat riwayat kunjungan')
+            ->assertSee('Puskesmas dengan tingkat keramaian terendah')
+            ->assertDontSee('Riwayat saya')
             ->assertDontSee('Data warehouse');
 
         $this->getJson(route('public.dashboard.data'))
@@ -34,7 +38,7 @@ class PublicDashboardTest extends TestCase
             ->assertJsonPath('kpi.keramaian', 'Sepi')
             ->assertJsonPath('kpi.hari_tersepi', 'Senin')
             ->assertJsonPath('window.akhir', '2026-10-06')
-            ->assertJsonPath('days.0', ['hari' => 'Senin', 'buka' => true, 'utilisasi' => 10, 'keramaian' => 'Sepi', 'rata_antrean' => 2])
+            ->assertJsonPath('days.0', ['hari' => 'Senin', 'buka' => true, 'utilisasi' => 10, 'keramaian' => 'Sepi', 'rata_antrean' => 2, 'jam_terpadat' => '08.00–08.59'])
             ->assertJsonPath('days.1.buka', false)
             // Seluruh kota: sel = jumlah puskesmas yang buka.
             ->assertJsonPath('schedule.mode', 'kota')
@@ -43,7 +47,9 @@ class PublicDashboardTest extends TestCase
             ->assertJsonCount(3, 'schedule.cells')
             ->assertJsonPath('alternatives.0.nama', 'Puskesmas Uji Dua')
             ->assertJsonPath('alternatives.0.url', route('puskesmas.show', 2))
-            ->assertJsonPath('personal', null);
+            // Peringkat relatif, jadi tidak diberi label Sepi/Sedang/Ramai.
+            ->assertJsonMissingPath('alternatives.0.keramaian')
+            ->assertJsonMissingPath('personal');
     }
 
     public function test_public_dashboard_filters_one_puskesmas_and_suggests_others(): void
@@ -63,28 +69,47 @@ class PublicDashboardTest extends TestCase
         $this->getJson(route('public.dashboard.data', ['puskesmas' => 'abc']))->assertUnprocessable();
     }
 
-    public function test_citizen_sees_only_their_own_history(): void
+    public function test_citizen_history_page_shows_only_their_own_visits_from_the_application_database(): void
     {
-        $this->useWarehouse();
+        $district = District::create(['nama_kecamatan' => 'Kecamatan A']);
+        $puskesmas = Puskesmas::create(['kecamatan_id' => $district->kecamatan_id, 'nama_puskesmas' => 'Puskesmas Riwayat', 'alamat' => 'Jl. Uji', 'status' => 'AKTIF']);
+        $service = Service::create(['nama_layanan' => 'Poli Riwayat', 'status' => 'AKTIF']);
+        $schedule = Schedule::create(['puskesmas_id' => $puskesmas->puskesmas_id, 'layanan_id' => $service->layanan_id, 'nama_dokter' => 'dr. Riwayat',
+            'hari' => 'SENIN', 'jam_buka' => '08:00', 'jam_tutup' => '12:00', 'kapasitas' => 10, 'status' => 'AKTIF']);
         $citizen = $this->account(['role' => 'MASYARAKAT', 'email' => 'warga-riwayat@example.test']);
-        $other = $this->account(['role' => 'MASYARAKAT', 'email' => 'warga-baru@example.test']);
-        // Hubungkan pasien 1 di data warehouse dengan akun yang login.
-        DB::connection('dw')->table('dim_pasien')->where('pasien_key', 1)->update(['akun_id' => $citizen->akun_id]);
-        DB::connection('dw')->table('fact_antrean')->where('akun_id', 101)->update(['akun_id' => $citizen->akun_id]);
+        $other = $this->account(['role' => 'MASYARAKAT', 'email' => 'warga-lain@example.test']);
+        $queue = fn ($akun, $date, $number, $status) => Queue::create(['akun_id' => $akun->akun_id, 'jadwal_id' => $schedule->jadwal_id,
+            'nomor_antrean' => $number, 'tanggal_daftar' => $date, 'status_antrean' => $status]);
+        $queue($citizen, '2026-10-05', 1, 'COMPLETED');
+        $queue($citizen, '2026-10-12', 2, 'CANCELLED');
+        $queue($other, '2026-10-19', 7, 'COMPLETED');
 
-        $this->actingAs($citizen)->get(route('public.dashboard'))->assertOk()->assertSee('Lihat antrean aktif saya');
-        $this->actingAs($citizen)->getJson(route('public.dashboard.data'))
+        // Langsung dari database aplikasi: tidak perlu menunggu ETL data warehouse.
+        $this->actingAs($citizen)->get(route('my-queues.history'))
             ->assertOk()
-            ->assertJsonPath('personal.kunjungan', 6)
-            ->assertJsonPath('personal.selesai', 4)
-            ->assertJsonPath('personal.batal', 2)
-            ->assertJsonPath('personal.bulanan', [['category' => 'Okt 2026', 'value' => 6]])
-            ->assertJsonPath('personal.layanan', [['layanan' => 'Poli Umum', 'jumlah' => 2]])
-            ->assertJsonPath('personal.puskesmas_utama', ['id' => 1, 'nama' => 'Puskesmas Uji Satu']);
+            ->assertSee('Riwayat kunjungan')
+            ->assertSee('05 Okt 2026')
+            ->assertSee('12 Okt 2026')
+            ->assertSee('Sudah lewat')
+            ->assertSee('dr. Riwayat')
+            ->assertDontSee('19 Okt 2026');
+        $this->actingAs($citizen)->get(route('my-queues.history', ['status' => 'CANCELLED']))
+            // Ringkasan tetap menghitung semua kunjungan; tabelnya saja yang tersaring.
+            ->assertOk()->assertSee('<td><strong>12 Okt 2026', false)->assertDontSee('<td><strong>05 Okt 2026', false);
 
-        // Akun lain tanpa riwayat tidak mendapat data siapa pun; petugas dan admin tidak punya bagian pribadi.
-        $this->actingAs($other)->getJson(route('public.dashboard.data'))->assertOk()->assertJsonPath('personal', null);
-        $this->actingAs($this->account(['role' => 'ADMIN']))->getJson(route('public.dashboard.data'))->assertJsonPath('personal', null);
+        // Hanya masyarakat yang dapat membuka halaman ini.
+        $this->actingAs($this->account(['role' => 'ADMIN']))->get(route('my-queues.history'))->assertForbidden();
+        auth()->logout();
+        $this->get(route('my-queues.history'))->assertRedirect(route('login'));
+    }
+
+    public function test_login_page_hides_demo_passwords_until_toggled(): void
+    {
+        $this->get(route('login'))
+            ->assertOk()
+            ->assertSee('Tampilkan kata sandi')
+            ->assertSee('data-demo-toggle', false)
+            ->assertDontSee('admin@puskesmas.test / password');
     }
 
     public function test_public_dashboard_shows_friendly_notice_when_warehouse_is_unavailable(): void
@@ -130,9 +155,14 @@ class PublicDashboardTest extends TestCase
             $table->string('sesi');
             $table->text('nama_dokter')->nullable();
         });
+        $schema->create('dim_jam', function (Blueprint $table) {
+            $table->integer('jam_key')->primary();
+            $table->string('label_jam');
+            $table->string('bagian_hari');
+        });
         $schema->create('fact_antrean', function (Blueprint $table) {
             $table->increments('antrean_key');
-            foreach (['waktu_key', 'puskesmas_key', 'layanan_key', 'jadwal_key', 'antrean_id', 'akun_id', 'jumlah_antrean', 'is_completed', 'is_cancelled', 'kapasitas_jadwal'] as $column) {
+            foreach (['waktu_key', 'jam_key', 'puskesmas_key', 'layanan_key', 'jadwal_key', 'antrean_id', 'akun_id', 'jumlah_antrean', 'is_completed', 'is_cancelled', 'kapasitas_jadwal'] as $column) {
                 $table->integer($column);
             }
             $table->string('status_antrean');
@@ -150,19 +180,25 @@ class PublicDashboardTest extends TestCase
         $dw->table('dim_layanan')->insert([['layanan_id' => 1, 'nama_layanan' => 'Poli Umum']]);
         $dw->table('dim_jadwal')->insert([
             ['jadwal_id' => 1, 'hari' => 'SENIN', 'sesi' => 'PAGI', 'nama_dokter' => 'dr. Uji'],
-            ['jadwal_id' => 2, 'hari' => 'SENIN', 'sesi' => 'SIANG', 'nama_dokter' => null],
+            ['jadwal_id' => 2, 'hari' => 'SENIN', 'sesi' => 'SORE', 'nama_dokter' => null],
         ]);
 
-        $fact = fn ($id, $waktu, $puskesmas, $jadwal, $akun, $status) => [
-            'waktu_key' => $waktu, 'puskesmas_key' => $puskesmas, 'layanan_key' => 1, 'jadwal_key' => $jadwal,
+        $dw->table('dim_jam')->insert(array_map(
+            fn ($h) => ['jam_key' => $h, 'label_jam' => sprintf('%02d.00–%02d.59', $h, $h), 'bagian_hari' => $h < 11 ? 'Pagi' : 'Siang'],
+            range(0, 23)
+        ));
+        $fact = fn ($id, $waktu, $jam, $puskesmas, $jadwal, $akun, $status) => [
+            'waktu_key' => $waktu, 'jam_key' => $jam, 'puskesmas_key' => $puskesmas, 'layanan_key' => 1, 'jadwal_key' => $jadwal,
             'antrean_id' => $id, 'akun_id' => $akun, 'status_antrean' => $status, 'jumlah_antrean' => 1,
             'is_completed' => (int) ($status === 'COMPLETED'), 'is_cancelled' => (int) ($status === 'CANCELLED'), 'kapasitas_jadwal' => 10,
         ];
+        // Hanya status akhir (ETL tidak memuat antrean aktif).
+        // 2026-10-05 = Senin (dua antrean jam 08, satu jam 13), 2026-10-06 = Selasa (satu antrean jam 09).
         $dw->table('fact_antrean')->insert([
-            $fact(1, 20261005, 1, 1, 101, 'COMPLETED'),
-            $fact(2, 20261005, 1, 1, 102, 'CANCELLED'),
-            $fact(3, 20261006, 1, 1, 101, 'COMPLETED'),
-            $fact(4, 20261005, 2, 2, 103, 'WAITING'),
+            $fact(1, 20261005, 8, 1, 1, 101, 'COMPLETED'),
+            $fact(2, 20261005, 8, 1, 1, 102, 'CANCELLED'),
+            $fact(3, 20261006, 9, 1, 1, 101, 'COMPLETED'),
+            $fact(4, 20261005, 13, 2, 2, 103, 'COMPLETED'),
         ]);
 
         // Tabel agregat dibangun dengan query yang sama seperti ETL.

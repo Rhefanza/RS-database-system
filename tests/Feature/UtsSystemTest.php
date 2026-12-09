@@ -212,7 +212,7 @@ class UtsSystemTest extends TestCase
         $this->assertDatabaseMissing('jadwal', ['jadwal_id' => $schedule->jadwal_id]);
     }
 
-    public function test_schedule_rejects_duplicate_day_and_capacity_below_active_queues(): void
+    public function test_schedule_rejects_overlapping_session_and_capacity_below_active_queues(): void
     {
         [$relation] = $this->twoRelations();
         $officer = $this->account(['role' => 'PETUGAS', 'puskesmas_id' => $relation->puskesmas_id]);
@@ -224,13 +224,56 @@ class UtsSystemTest extends TestCase
         Queue::create(['akun_id' => $second->akun_id, 'jadwal_id' => $schedule->jadwal_id, 'nomor_antrean' => 2, 'tanggal_daftar' => today(), 'status_antrean' => 'SERVING']);
 
         $this->actingAs($officer)->post(route('officer.schedules.store'), [
-            'puskesmas_id' => $relation->puskesmas_id, 'layanan_id' => $relation->layanan_id, 'hari' => $day, 'jam_buka' => '13:00', 'jam_tutup' => '15:00', 'kapasitas' => 10, 'status' => 'AKTIF',
-        ])->assertSessionHasErrors('hari');
+            'puskesmas_id' => $relation->puskesmas_id, 'layanan_id' => $relation->layanan_id, 'hari' => $day, 'jam_buka' => '11:00', 'jam_tutup' => '15:00', 'kapasitas' => 10, 'status' => 'AKTIF',
+        ])->assertSessionHasErrors(['jam_buka' => 'Jam jadwal bertabrakan dengan jadwal '.Service::findOrFail($relation->layanan_id)->nama_layanan.' hari '.ucfirst(strtolower($day)).' 08:00–12:00.']);
+        $this->assertSame(1, Schedule::count());
         $this->put(route('officer.schedules.update', $schedule), [
             'puskesmas_id' => $relation->puskesmas_id, 'layanan_id' => $relation->layanan_id, 'hari' => $day, 'jam_buka' => '08:00', 'jam_tutup' => '12:00', 'kapasitas' => 1, 'status' => 'AKTIF',
         ])->assertSessionHasErrors('kapasitas');
 
         $this->assertDatabaseHas('jadwal', ['jadwal_id' => $schedule->jadwal_id, 'kapasitas' => 2]);
+    }
+
+    public function test_officer_can_add_afternoon_session_on_same_day(): void
+    {
+        [$relation] = $this->twoRelations();
+        $officer = $this->account(['role' => 'PETUGAS', 'puskesmas_id' => $relation->puskesmas_id]);
+        $base = ['puskesmas_id' => $relation->puskesmas_id, 'layanan_id' => $relation->layanan_id, 'hari' => 'SENIN', 'kapasitas' => 40, 'status' => 'AKTIF'];
+
+        $this->actingAs($officer)->post(route('officer.schedules.store'), $base + ['jam_buka' => '07:30', 'jam_tutup' => '14:30'])->assertSessionHasNoErrors();
+        // Sesi sore bersambung tepat 14.30: tidak dianggap bertabrakan.
+        $this->post(route('officer.schedules.store'), array_merge($base, ['jam_buka' => '14:30', 'jam_tutup' => '17:30', 'kapasitas' => 20]))->assertSessionHasNoErrors();
+        $this->assertSame(['Pagi', 'Sore'], Schedule::orderBy('jam_buka')->get()->map->sesi->all());
+
+        // Mengubah sesi sore agar mundur ke 14.00 menabrak sesi pagi; mengubah dirinya sendiri tetap boleh.
+        $afternoon = Schedule::where('jam_buka', 'like', '14:30%')->firstOrFail();
+        $this->put(route('officer.schedules.update', $afternoon), array_merge($base, ['jam_buka' => '14:00', 'jam_tutup' => '17:30', 'kapasitas' => 20]))->assertSessionHasErrors('jam_buka');
+        $this->put(route('officer.schedules.update', $afternoon), array_merge($base, ['jam_buka' => '14:30', 'jam_tutup' => '17:00', 'kapasitas' => 25]))->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('jadwal', ['jadwal_id' => $afternoon->jadwal_id, 'kapasitas' => 25]);
+
+        // Layanan yang sama di hari lain dan layanan lain di jam yang sama tetap boleh.
+        $this->post(route('officer.schedules.store'), array_merge($base, ['hari' => 'SELASA', 'jam_buka' => '07:30', 'jam_tutup' => '14:30']))->assertSessionHasNoErrors();
+        $this->assertSame(3, Schedule::count());
+
+        $this->get(route('puskesmas.show', $relation->puskesmas))->assertOk()->assertSee('Senin · Pagi')->assertSee('Senin · Sore');
+    }
+
+    public function test_citizen_can_take_morning_and_afternoon_queue_on_same_day(): void
+    {
+        [$relation] = $this->twoRelations();
+        $day = ['Sunday' => 'MINGGU', 'Monday' => 'SENIN', 'Tuesday' => 'SELASA', 'Wednesday' => 'RABU', 'Thursday' => 'KAMIS', 'Friday' => 'JUMAT', 'Saturday' => 'SABTU'][today()->format('l')];
+        $base = ['puskesmas_id' => $relation->puskesmas_id, 'layanan_id' => $relation->layanan_id, 'hari' => $day, 'kapasitas' => 10, 'status' => 'AKTIF'];
+        $morning = Schedule::create($base + ['jam_buka' => '07:30', 'jam_tutup' => '14:30']);
+        $afternoon = Schedule::create($base + ['jam_buka' => '14:30', 'jam_tutup' => '17:30']);
+        $citizen = $this->account(['role' => 'MASYARAKAT', 'nik' => $this->citizen()->nik]);
+
+        $this->actingAs($citizen)->post(route('my-queues.store', $morning), ['tanggal_daftar' => today()->toDateString()])->assertRedirect(route('my-queues.index'));
+        $this->post(route('my-queues.store', $afternoon), ['tanggal_daftar' => today()->toDateString()])->assertRedirect(route('my-queues.index'));
+
+        $this->assertSame(1, Queue::where('jadwal_id', $morning->jadwal_id)->count());
+        $this->assertSame(1, Queue::where('jadwal_id', $afternoon->jadwal_id)->count());
+        // Nomor antrean dihitung per sesi.
+        $this->assertSame([1, 1], Queue::orderBy('jadwal_id')->pluck('nomor_antrean')->map(fn ($n) => (int) $n)->all());
     }
 
     public function test_citizen_queue_respects_capacity_and_can_be_deleted(): void

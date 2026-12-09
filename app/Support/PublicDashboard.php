@@ -8,12 +8,12 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Dashboard publik (tanpa login) dan bagian "Riwayat saya" untuk masyarakat yang login.
+ * Dashboard publik (tanpa login). Riwayat pribadi pasien ada di halaman "Riwayat kunjungan"
+ * (CitizenQueueController::history) yang membaca database aplikasi secara langsung.
  *
  * Bagian umum membaca fact turunan untuk 4 minggu terakhir yang ada di data warehouse:
- * - fact_utilisasi_jadwal_harian → tingkat keramaian per hari dan puskesmas yang lebih sepi
+ * - fact_utilisasi_jadwal_harian → tingkat keramaian per hari dan puskesmas dengan keramaian terendah
  * - fact_cakupan_layanan         → jadwal layanan per hari (kondisi jadwal aktif saat ETL)
- * Bagian pribadi membaca fact_aktivitas_pasien_bulanan, dim_pasien, dan fact_antrean milik akun itu saja.
  *
  * Tidak ada data pasien lain yang dikirim ke halaman publik.
  */
@@ -29,7 +29,6 @@ class PublicDashboard
 
     private const DAYS = [1 => 'Senin', 2 => 'Selasa', 3 => 'Rabu', 4 => 'Kamis', 5 => 'Jumat', 6 => 'Sabtu', 7 => 'Minggu'];
 
-    private const MONTHS = [1 => 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
     private const CACHE_TTL_SECONDS = 86400;
 
@@ -87,7 +86,7 @@ class PublicDashboard
             "SELECT COALESCE(SUM(f.jumlah_daftar), 0) AS daftar, COALESCE(SUM(f.jumlah_terisi), 0) AS terisi, COALESCE(SUM(f.kapasitas), 0) AS kapasitas {$from}",
             $bindings
         );
-        $days = $this->days($from, $bindings);
+        $days = $this->days($from, $bindings, $this->peakHours($start, $end));
         $schedule = $this->schedule();
         $openDays = array_values(array_filter($days, fn ($day) => $day['buka']));
         $quietest = $openDays ? collect($openDays)->sortBy('utilisasi')->first() : null;
@@ -124,8 +123,43 @@ class PublicDashboard
         return ['WHERE '.implode(' AND ', $conditions), $bindings];
     }
 
+    /**
+     * Jam ambil antrean paling padat per hari (fact_antrean.jam_key → dim_jam), dalam rentang dan filter yang sama.
+     *
+     * @return array<int, string>  urutan hari ISO (1 = Senin) => label jam, misalnya "07.00–07.59"
+     */
+    private function peakHours(Carbon $start, Carbon $end): array
+    {
+        [$where, $bindings] = $this->where($start, $end);
+        $rows = $this->dw->select(
+            "SELECT w.tanggal, jm.jam_key, jm.label_jam, SUM(f.jumlah_antrean) AS total
+             FROM fact_antrean f
+             JOIN dim_waktu w     ON w.waktu_key     = f.waktu_key
+             JOIN dim_jam jm      ON jm.jam_key      = f.jam_key
+             JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key
+             {$where}
+             GROUP BY w.tanggal, jm.jam_key, jm.label_jam",
+            $bindings
+        );
+        // Hari dihitung di PHP agar query tidak bergantung pada fungsi tanggal khusus MySQL.
+        $totals = [];
+        $labels = [];
+        foreach ($rows as $row) {
+            $day = Carbon::parse($row->tanggal)->dayOfWeekIso;
+            $totals[$day][(int) $row->jam_key] = ($totals[$day][(int) $row->jam_key] ?? 0) + (int) $row->total;
+            $labels[(int) $row->jam_key] = $row->label_jam;
+        }
+        $peaks = [];
+        foreach ($totals as $day => $hours) {
+            ksort($hours);
+            $peaks[$day] = $labels[array_search(max($hours), $hours, true)];
+        }
+
+        return $peaks;
+    }
+
     /** Keramaian per hari (Senin–Minggu). Hari tanpa jadwal ditandai tutup. */
-    private function days(string $from, array $bindings): array
+    private function days(string $from, array $bindings, array $peakHours = []): array
     {
         $rows = collect($this->dw->select(
             "SELECT j.hari, SUM(f.jumlah_terisi) AS terisi, SUM(f.kapasitas) AS kapasitas, COUNT(DISTINCT f.waktu_key) AS tanggal,
@@ -135,7 +169,7 @@ class PublicDashboard
         ))->keyBy(fn ($row) => strtoupper((string) $row->hari));
 
         $days = [];
-        foreach (self::DAYS as $day) {
+        foreach (self::DAYS as $number => $day) {
             $row = $rows[strtoupper($day)] ?? null;
             $open = $row && (int) $row->kapasitas > 0;
             $utilisasi = $open ? $this->percent($row->terisi, $row->kapasitas) : 0.0;
@@ -145,6 +179,7 @@ class PublicDashboard
                 'utilisasi' => $utilisasi,
                 'keramaian' => $open ? $this->crowd($utilisasi) : null,
                 'rata_antrean' => $open && (int) $row->tanggal > 0 ? round((int) $row->daftar / (int) $row->tanggal, 1) : 0.0,
+                'jam_terpadat' => $open ? ($peakHours[$number] ?? null) : null,
             ];
         }
 
@@ -203,7 +238,10 @@ class PublicDashboard
         ];
     }
 
-    /** Lima puskesmas dengan keramaian terendah (untuk layanan terpilih), selain puskesmas yang sedang dilihat. */
+    /**
+     * Lima puskesmas dengan % kuota terisi terendah (untuk layanan terpilih), selain puskesmas yang sedang dilihat.
+     * Ini peringkat relatif, jadi tidak diberi label Sepi/Sedang/Ramai.
+     */
     private function alternatives(Carbon $start, Carbon $end): array
     {
         [$where, $bindings] = $this->where($start, $end, false);
@@ -230,60 +268,12 @@ class PublicDashboard
                 'nama' => $row->nama_puskesmas,
                 'kecamatan' => $row->kecamatan,
                 'utilisasi' => $this->percent($row->terisi, $row->kapasitas),
-                'keramaian' => $this->crowd($this->percent($row->terisi, $row->kapasitas)),
                 'url' => route('puskesmas.show', (int) $row->puskesmas_id),
             ])
             ->sortBy([['utilisasi', 'asc'], ['nama', 'asc']])
             ->take(5)
             ->values()
             ->all();
-    }
-
-    /**
-     * Riwayat pribadi masyarakat yang login. Hanya data akun ini; di-cache per akun.
-     *
-     * @return array<string, mixed>|null  null bila akun belum punya riwayat di data warehouse
-     */
-    public function personal(int $akunId): ?array
-    {
-        $data = $this->remember('personal:'.$akunId, function () use ($akunId) {
-            $patient = $this->dw->selectOne(
-                'SELECT ps.pasien_key, p.puskesmas_id, p.nama_puskesmas
-                 FROM dim_pasien ps LEFT JOIN dim_puskesmas p ON p.puskesmas_key = ps.puskesmas_utama_key
-                 WHERE ps.akun_id = ?',
-                [$akunId]
-            );
-            if (! $patient) {
-                return ['ada' => false];
-            }
-
-            $months = $this->dw->select(
-                'SELECT tahun, bulan, jumlah_kunjungan, jumlah_selesai, jumlah_batal
-                 FROM fact_aktivitas_pasien_bulanan WHERE pasien_key = ? ORDER BY tahun, bulan',
-                [$patient->pasien_key]
-            );
-            $services = $this->dw->select(
-                'SELECT l.nama_layanan, COUNT(*) AS jumlah
-                 FROM fact_antrean f JOIN dim_layanan l ON l.layanan_key = f.layanan_key
-                 WHERE f.akun_id = ? GROUP BY l.nama_layanan ORDER BY jumlah DESC, l.nama_layanan',
-                [$akunId]
-            );
-
-            return [
-                'ada' => true,
-                'kunjungan' => array_sum(array_map(fn ($row) => (int) $row->jumlah_kunjungan, $months)),
-                'selesai' => array_sum(array_map(fn ($row) => (int) $row->jumlah_selesai, $months)),
-                'batal' => array_sum(array_map(fn ($row) => (int) $row->jumlah_batal, $months)),
-                'puskesmas_utama' => $patient->puskesmas_id ? ['id' => (int) $patient->puskesmas_id, 'nama' => $patient->nama_puskesmas] : null,
-                'bulanan' => array_map(fn ($row) => [
-                    'category' => self::MONTHS[(int) $row->bulan].' '.$row->tahun,
-                    'value' => (int) $row->jumlah_kunjungan,
-                ], $months),
-                'layanan' => array_map(fn ($row) => ['layanan' => $row->nama_layanan, 'jumlah' => (int) $row->jumlah], $services),
-            ];
-        }, withFilters: false);
-
-        return ($data['ada'] ?? false) ? $data : null;
     }
 
     private function crowd(float $utilisasi): string

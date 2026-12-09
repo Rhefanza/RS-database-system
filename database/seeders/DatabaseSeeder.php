@@ -128,8 +128,10 @@ class DatabaseSeeder extends Seeder
                 ], [
                     'nama_dokter' => $doctorName,
                     'spesialisasi' => $specializations[$service->nama_layanan],
-                    'jam_buka' => $offset === 3 ? '09:00' : '08:00',
-                    'jam_tutup' => $offset === 3 ? '13:00' : '12:00',
+                    // Jam pelayanan pagi resmi puskesmas Surabaya: Senin–Kamis 07.30–14.30,
+                    // Jumat 07.30–11.30, Sabtu 07.30–13.00.
+                    'jam_buka' => '07:30',
+                    'jam_tutup' => match ($today) { 'JUMAT' => '11:30', 'SABTU' => '13:00', default => '14:30' },
                     'kapasitas' => 50,
                     'status' => 'AKTIF',
                 ]));
