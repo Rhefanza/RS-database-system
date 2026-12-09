@@ -10,7 +10,29 @@
             <label>Kata sandi<input type="password" name="password" required></label>
             <button class="button primary" type="submit">Masuk</button>
         </form>
-        <div class="demo-box"><strong>Akun akses</strong><code>admin@puskesmas.test / password</code><code>petugas_asemrowo@test / password</code><code>masyarakat1@puskesmas.test / password</code></div>
+        {{-- Akun dummy untuk demo. Kata sandi disembunyikan sampai pengguna menekan tombol. --}}
+        <div class="demo-box" data-demo-accounts>
+            <div class="demo-box-head">
+                <strong>Akun dummy</strong>
+                <button class="link-button" type="button" data-demo-toggle aria-pressed="false">Tampilkan kata sandi</button>
+            </div>
+            @foreach (['admin@puskesmas.test', 'petugas_asemrowo@test', 'masyarakat1@puskesmas.test'] as $demoEmail)
+                <code>{{ $demoEmail }} / <span data-demo-password data-value="password">••••••••</span></code>
+            @endforeach
+        </div>
+        <script>
+            (() => {
+                const toggle = document.querySelector('[data-demo-toggle]');
+                toggle.addEventListener('click', () => {
+                    const show = toggle.getAttribute('aria-pressed') !== 'true';
+                    toggle.setAttribute('aria-pressed', String(show));
+                    toggle.textContent = show ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi';
+                    document.querySelectorAll('[data-demo-password]').forEach((el) => {
+                        el.textContent = show ? el.dataset.value : '••••••••';
+                    });
+                });
+            })();
+        </script>
         <p>Belum punya akun masyarakat? <a href="{{ route('activation.create') }}">Aktivasi dengan NIK</a>.</p>
     </div>
 </section>

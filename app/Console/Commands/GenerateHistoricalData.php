@@ -41,17 +41,43 @@ class GenerateHistoricalData extends Command
     ];
 
     /**
-     * Profil layanan: peluang puskesmas punya layanan ini, rentang hari buka per minggu,
-     * rentang kapasitas, jam, dan faktor permintaan relatif terhadap kapasitas.
+     * Jam pelayanan puskesmas Kota Surabaya, mengikuti standar pelayanan resmi Dinkes Surabaya
+     * (contoh: Penetapan Kepala UPTD Puskesmas Benowo No. 400.7.3/100.1.3/436.7.2.3.7/2025):
+     *   pagi  Senin–Kamis 07.30–14.30, Jumat 07.30–11.30, Sabtu 07.30–13.00;
+     *   sore  Senin–Jumat 14.30–17.30 (Sabtu tidak ada sesi sore).
+     * Jam ditetapkan per hari, bukan per poli: semua layanan berjalan di dalam sesi ini.
+     * Sesi sore disimpan sebagai baris jadwal terpisah (unique puskesmas_id, layanan_id, hari, jam_buka).
+     */
+    private const JAM_PAGI = [
+        'SENIN' => ['07:30', '14:30'], 'SELASA' => ['07:30', '14:30'], 'RABU' => ['07:30', '14:30'],
+        'KAMIS' => ['07:30', '14:30'], 'JUMAT' => ['07:30', '11:30'], 'SABTU' => ['07:30', '13:00'],
+    ];
+
+    private const JAM_SORE = ['14:30', '17:30'];
+
+    /** Permintaan sesi sore relatif terhadap kuotanya: lebih sepi daripada pagi. */
+    private const FAKTOR_SORE = 0.60;
+
+    /** Lama sesi pagi Senin–Kamis (jam); kapasitas sesi lain disesuaikan dengan lamanya. */
+    private const JAM_SESI_PENUH = 7.0;
+
+    /**
+     * Profil layanan:
+     * - peluang  : peluang puskesmas punya layanan ini (standar ILP: semua puskesmas menyediakan layanan inti);
+     * - hari     : rentang hari buka per minggu (layanan inti setiap hari kerja; imunisasi & gizi hanya hari tertentu);
+     * - kapasitas: kuota untuk sesi pagi penuh (7 jam), dibagi proporsional untuk Jumat dan Sabtu;
+     * - sore     : [peluang puskesmas membuka sesi sore Senin–Jumat, rentang kuota sesi sore] atau null;
+     * - permintaan: faktor permintaan relatif terhadap kuota.
      */
     private const PROFIL_LAYANAN = [
-        'Poli Umum' => ['peluang' => 1.00, 'hari' => [6, 6], 'kapasitas' => [35, 60], 'jam' => ['07:30', '12:00'], 'permintaan' => 1.05],
-        'KIA' => ['peluang' => 0.90, 'hari' => [2, 4], 'kapasitas' => [20, 35], 'jam' => ['08:00', '11:30'], 'permintaan' => 0.90],
-        'Poli Gigi' => ['peluang' => 0.75, 'hari' => [2, 3], 'kapasitas' => [15, 25], 'jam' => ['08:00', '12:00'], 'permintaan' => 1.00],
-        'Imunisasi' => ['peluang' => 0.80, 'hari' => [1, 2], 'kapasitas' => [25, 40], 'jam' => ['08:00', '11:00'], 'permintaan' => 0.80],
-        'Laboratorium' => ['peluang' => 0.55, 'hari' => [3, 5], 'kapasitas' => [20, 35], 'jam' => ['07:00', '10:30'], 'permintaan' => 0.70],
-        'Poli Gizi' => ['peluang' => 0.40, 'hari' => [1, 2], 'kapasitas' => [15, 25], 'jam' => ['13:00', '15:30'], 'permintaan' => 0.55],
+        'Poli Umum' => ['peluang' => 1.00, 'hari' => [6, 6], 'kapasitas' => [50, 80], 'sore' => [0.80, [15, 30]], 'permintaan' => 1.05],
+        'KIA' => ['peluang' => 1.00, 'hari' => [6, 6], 'kapasitas' => [25, 40], 'sore' => [0.30, [8, 15]], 'permintaan' => 0.85],
+        'Poli Gigi' => ['peluang' => 0.95, 'hari' => [5, 6], 'kapasitas' => [15, 25], 'sore' => null, 'permintaan' => 1.00],
+        'Imunisasi' => ['peluang' => 1.00, 'hari' => [1, 2], 'kapasitas' => [30, 50], 'sore' => null, 'permintaan' => 0.80],
+        'Laboratorium' => ['peluang' => 0.90, 'hari' => [5, 6], 'kapasitas' => [25, 40], 'sore' => null, 'permintaan' => 0.70],
+        'Poli Gizi' => ['peluang' => 0.90, 'hari' => [2, 3], 'kapasitas' => [10, 20], 'sore' => null, 'permintaan' => 0.55],
     ];
+
 
     private const DOKTER = [
         'dr. Nara Pratama', 'dr. Alya Maheswari', 'dr. Bima Santosa', 'dr. Citra Lestari',
@@ -134,7 +160,7 @@ class GenerateHistoricalData extends Command
         return $faktor;
     }
 
-    /** @return array<int, array{jadwal_id:int, puskesmas_id:int, nama_layanan:string, hari:string, kapasitas:int, status:string}> */
+    /** @return array<int, array{jadwal_id:int, puskesmas_id:int, nama_layanan:string, hari:string, kapasitas:int, status:string, jam_buka:string, jam_tutup:string, permintaan:float}> */
     private function buatJadwal($puskesmas, $layanan, CarbonImmutable $awal): array
     {
         $jadwal = [];
@@ -150,30 +176,37 @@ class GenerateHistoricalData extends Command
                 $kapasitasDasar = mt_rand($profil['kapasitas'][0], $profil['kapasitas'][1]);
                 $dokter = self::DOKTER[($indexPuskesmas * 3 + crc32($nama)) % count(self::DOKTER)];
 
+                $bukaSore = $profil['sore'] !== null && $this->acak() < $profil['sore'][0];
+                $kapasitasSore = $bukaSore ? mt_rand($profil['sore'][1][0], $profil['sore'][1][1]) : 0;
+
                 foreach ($hariDipilih as $hari) {
-                    // Sabtu biasanya kuota lebih kecil.
-                    $kapasitas = $hari === 'SABTU' ? (int) round($kapasitasDasar * 0.7) : $kapasitasDasar;
-                    $status = $this->acak() < 0.04 ? 'NONAKTIF' : 'AKTIF';
-                    $id = DB::table('jadwal')->insertGetId([
-                        'puskesmas_id' => $p->puskesmas_id,
-                        'layanan_id' => $layanan[$nama],
-                        'nama_dokter' => $dokter,
-                        'spesialisasi' => $nama === 'Poli Gigi' ? 'Dokter Gigi' : 'Dokter Umum',
-                        'hari' => $hari,
-                        'jam_buka' => $profil['jam'][0],
-                        // Sabtu tutup lebih awal, kecuali sesi siang yang memang baru buka setelah 11:00.
-                        'jam_tutup' => $hari === 'SABTU' && $profil['jam'][0] < '11:00'
-                            ? min($profil['jam'][1], '11:00')
-                            : $profil['jam'][1],
-                        'kapasitas' => $kapasitas,
-                        'status' => $status,
-                        'created_at' => $awal->subDays(14),
-                        'updated_at' => $sekarang,
-                    ], 'jadwal_id');
-                    $jadwal[$id] = [
-                        'jadwal_id' => $id, 'puskesmas_id' => $p->puskesmas_id, 'nama_layanan' => $nama,
-                        'hari' => $hari, 'kapasitas' => $kapasitas, 'status' => $status,
-                    ];
+                    [$jamBuka, $jamTutup] = self::JAM_PAGI[$hari];
+                    // Kuota pagi sebanding dengan lama sesi: Jumat (4 jam) dan Sabtu (5,5 jam) lebih kecil.
+                    $sesi = [[$jamBuka, $jamTutup, max(5, (int) round($kapasitasDasar * $this->lamaJam($jamBuka, $jamTutup) / self::JAM_SESI_PENUH)), $profil['permintaan']]];
+                    if ($bukaSore && $hari !== 'SABTU') {
+                        $sesi[] = [self::JAM_SORE[0], self::JAM_SORE[1], $kapasitasSore, $profil['permintaan'] * self::FAKTOR_SORE];
+                    }
+                    foreach ($sesi as [$jamBuka, $jamTutup, $kapasitas, $permintaan]) {
+                        $status = $this->acak() < 0.04 ? 'NONAKTIF' : 'AKTIF';
+                        $id = DB::table('jadwal')->insertGetId([
+                            'puskesmas_id' => $p->puskesmas_id,
+                            'layanan_id' => $layanan[$nama],
+                            'nama_dokter' => $dokter,
+                            'spesialisasi' => $nama === 'Poli Gigi' ? 'Dokter Gigi' : 'Dokter Umum',
+                            'hari' => $hari,
+                            'jam_buka' => $jamBuka,
+                            'jam_tutup' => $jamTutup,
+                            'kapasitas' => $kapasitas,
+                            'status' => $status,
+                            'created_at' => $awal->subDays(14),
+                            'updated_at' => $sekarang,
+                        ], 'jadwal_id');
+                        $jadwal[$id] = [
+                            'jadwal_id' => $id, 'puskesmas_id' => $p->puskesmas_id, 'nama_layanan' => $nama,
+                            'hari' => $hari, 'kapasitas' => $kapasitas, 'status' => $status,
+                            'jam_buka' => $jamBuka, 'jam_tutup' => $jamTutup, 'permintaan' => $permintaan,
+                        ];
+                    }
                 }
             }
         }
@@ -192,7 +225,7 @@ class GenerateHistoricalData extends Command
         foreach ($jadwal as $j) {
             if ($j['status'] === 'AKTIF') {
                 $perkiraan[$j['puskesmas_id']] += 4.3 * $j['kapasitas'] * $faktorPuskesmas[$j['puskesmas_id']]
-                    * self::FAKTOR_HARI[$j['hari']] * self::PROFIL_LAYANAN[$j['nama_layanan']]['permintaan'] * 0.85;
+                    * self::FAKTOR_HARI[$j['hari']] * $j['permintaan'] * 0.85;
             }
         }
 
@@ -295,12 +328,17 @@ class GenerateHistoricalData extends Command
 
             foreach ($jadwalPerHari[$hari] as $j) {
                 $harapan = $j['kapasitas'] * $faktorPuskesmas[$j['puskesmas_id']] * self::FAKTOR_HARI[$hari]
-                    * self::PROFIL_LAYANAN[$j['nama_layanan']]['permintaan'] * $adopsi * $hariSepi
+                    * $j['permintaan'] * $adopsi * $hariSepi
                     * $this->rentang(0.80, 1.20);
                 $permintaan = $this->poisson($harapan);
 
                 $nomor = 0;
                 $terisi = 0;
+                // Jam ambil antrean: mulai 30 menit sebelum sesi buka sampai loket tutup, yaitu 1 jam sebelum
+                // sesi berakhir; paling ramai di awal (banyak pasien datang pagi). Nomor kecil selalu lebih awal.
+                $mulai = $tanggal->setTimeFromTimeString($j['jam_buka'])->subMinutes(30);
+                $rentangMenit = max(60, $mulai->diffInMinutes($tanggal->setTimeFromTimeString($j['jam_tutup'])->subMinutes(60)));
+                $perkiraanAntrean = max(1, min($permintaan, $j['kapasitas']));
                 for ($k = 0; $k < $permintaan && $terisi < $j['kapasitas']; $k++) {
                     $p = $this->pilihPasien($pasien, $j['puskesmas_id'], $hariKe, $sudahDatang);
                     if ($p === null) {
@@ -312,7 +350,11 @@ class GenerateHistoricalData extends Command
                         $terisi++;
                     }
                     $nomor++;
-                    $waktu = $tanggal->setTime(mt_rand(6, 11), mt_rand(0, 59));
+                    // Jitter dari hash, bukan dari generator acak bersama, supaya dengan seed yang sama
+                    // jumlah, pasien, dan status antrean tetap persis seperti sebelumnya; hanya jamnya yang berubah.
+                    $jitter = (crc32("{$j['jadwal_id']}|{$tanggal->toDateString()}|{$nomor}") % 1000) / 1000;
+                    $posisi = min(1.0, ($nomor - $jitter) / $perkiraanAntrean);
+                    $waktu = $mulai->addMinutes((int) round($rentangMenit * $posisi ** 1.5));
                     $buffer[] = [
                         'akun_id' => $p['akun_id'],
                         'jadwal_id' => $j['jadwal_id'],
@@ -379,6 +421,14 @@ class GenerateHistoricalData extends Command
         $buffer = [];
 
         return $n;
+    }
+
+    private function lamaJam(string $buka, string $tutup): float
+    {
+        [$jb, $mb] = array_map('intval', explode(':', $buka));
+        [$jt, $mt] = array_map('intval', explode(':', $tutup));
+
+        return (($jt * 60 + $mt) - ($jb * 60 + $mb)) / 60;
     }
 
     private function acak(): float

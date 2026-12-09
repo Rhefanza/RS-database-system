@@ -44,7 +44,7 @@
                     <a href="{{ route('home') }}#cara-kerja">Cara kerja</a>
                     <a href="{{ route('public.dashboard') }}" @if(request()->routeIs('public.dashboard')) class="is-current" aria-current="page" @endif>Dashboard</a>
                     <a class="nav-recommendation" href="{{ route('recommendations.index') }}">Lihat rekomendasi</a>
-                    @if (auth()->user()->role === 'MASYARAKAT')<a href="{{ route('my-queues.index') }}">Antrean saya</a>@endif
+                    @if (auth()->user()->role === 'MASYARAKAT')<a href="{{ route('my-queues.index') }}" @if(request()->routeIs('my-queues.index')) class="is-current" aria-current="page" @endif>Antrean saya</a><a href="{{ route('my-queues.history') }}" @if(request()->routeIs('my-queues.history')) class="is-current" aria-current="page" @endif>Riwayat kunjungan</a>@endif
                 @endif
                 <a href="{{ route('profile.edit') }}" @if(request()->routeIs('profile.*')) class="is-current" aria-current="page" @endif>Profil</a>
                 <form method="post" action="{{ route('logout') }}">@csrf<button class="link-button" type="submit">Keluar</button></form>

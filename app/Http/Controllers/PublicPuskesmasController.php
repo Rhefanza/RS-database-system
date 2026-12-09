@@ -117,6 +117,7 @@ class PublicPuskesmasController extends Controller
                         ->map(fn ($schedule): array => ['name' => $schedule->nama_dokter, 'specialization' => $schedule->spesialisasi])->values(),
                     'schedules' => $schedules->map(fn ($schedule): array => [
                         'day' => ucfirst(strtolower($schedule->hari)),
+                        'session' => $schedule->sesi,
                         'open' => substr($schedule->jam_buka, 0, 5),
                         'close' => substr($schedule->jam_tutup, 0, 5),
                         'capacity' => $schedule->kapasitas,
