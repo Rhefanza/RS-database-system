@@ -9,6 +9,7 @@ use App\Http\Controllers\Officer\CitizenController;
 use App\Http\Controllers\Officer\QueueController;
 use App\Http\Controllers\Officer\ScheduleController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\PublicDashboardController;
 use App\Http\Controllers\PublicPuskesmasController;
 use Illuminate\Support\Facades\Route;
 
@@ -17,6 +18,9 @@ Route::get('/peta-puskesmas', fn () => redirect(route('home').'#peta-surabaya'))
 Route::get('/rekomendasi', [PublicPuskesmasController::class, 'recommendations'])->name('recommendations.index');
 Route::get('/api/antrean-live', [PublicPuskesmasController::class, 'liveQueues'])->middleware('throttle:60,1')->name('api.live-queues');
 Route::get('/puskesmas/{puskesmas}', [PublicPuskesmasController::class, 'show'])->name('puskesmas.show');
+// Dashboard publik: bisa dibuka tanpa login. Riwayat pribadi ada di halaman "Riwayat kunjungan".
+Route::get('/dashboard', [PublicDashboardController::class, 'index'])->name('public.dashboard');
+Route::get('/dashboard/data', [PublicDashboardController::class, 'data'])->middleware('throttle:60,1')->name('public.dashboard.data');
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [AuthController::class, 'create'])->name('login');
@@ -32,6 +36,7 @@ Route::middleware('auth')->group(function () {
 
     Route::middleware('role:MASYARAKAT')->group(function () {
         Route::get('/antrean-saya', [CitizenQueueController::class, 'index'])->name('my-queues.index');
+        Route::get('/riwayat-kunjungan', [CitizenQueueController::class, 'history'])->name('my-queues.history');
         Route::post('/antrean/{schedule}', [CitizenQueueController::class, 'store'])->name('my-queues.store');
         Route::delete('/antrean/{queue}', [CitizenQueueController::class, 'destroy'])->name('my-queues.destroy');
     });

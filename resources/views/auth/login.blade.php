@@ -10,7 +10,31 @@
             <label>Kata sandi<input type="password" name="password" required></label>
             <button class="button primary" type="submit">Masuk</button>
         </form>
-        <div class="demo-box"><strong>Akun akses</strong><code>admin@puskesmas.test / password</code><code>petugas_asemrowo@test / password</code><code>masyarakat1@puskesmas.test / password</code></div>
+        {{-- Akun demo: menekan salah satu peran mengisi email dan kata sandi di form, lalu pengguna menekan "Masuk". --}}
+        <details class="demo-box" data-demo-accounts>
+            <summary>Coba dengan akun demo</summary>
+            <div class="demo-roles">
+                @foreach ([
+                    ['label' => 'Admin / Dinkes', 'email' => 'admin@puskesmas.test'],
+                    ['label' => 'Petugas', 'email' => 'petugas_asemrowo@test'],
+                    ['label' => 'Masyarakat', 'email' => 'masyarakat1@puskesmas.test'],
+                ] as $demo)
+                    <button class="demo-role" type="button" data-demo-email="{{ $demo['email'] }}" data-demo-password="password" aria-pressed="false">{{ $demo['label'] }}</button>
+                @endforeach
+            </div>
+        </details>
+        <script>
+            (() => {
+                const form = document.querySelector('form[action="{{ route('login.store') }}"]');
+                const buttons = document.querySelectorAll('[data-demo-email]');
+                buttons.forEach((button) => button.addEventListener('click', () => {
+                    form.elements.email.value = button.dataset.demoEmail;
+                    form.elements.password.value = button.dataset.demoPassword;
+                    buttons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
+                    form.querySelector('button[type="submit"]').focus();
+                }));
+            })();
+        </script>
         <p>Belum punya akun masyarakat? <a href="{{ route('activation.create') }}">Aktivasi dengan NIK</a>.</p>
     </div>
 </section>

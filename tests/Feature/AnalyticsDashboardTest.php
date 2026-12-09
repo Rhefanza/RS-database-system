@@ -22,9 +22,13 @@ class AnalyticsDashboardTest extends TestCase
         $officer = $this->officer();
         $citizen = $this->account(['role' => 'MASYARAKAT', 'email' => 'warga-dw@example.test']);
 
-        $this->actingAs($admin)->get(route('admin.analytics.index'))->assertOk()->assertSee('Dashboard analitik')->assertSee('aria-label="Drill-down kecamatan"', false);
+        $this->actingAs($admin)->get(route('admin.analytics.index'))->assertOk()->assertSee('Dashboard analitik')
+            ->assertSee('aria-label="Jumlah antrean per wilayah"', false)
+            ->assertSee('Jumlah pasien')->assertDontSee('Pasien unik')
+            ->assertSee('Jam paling padat setiap hari')
+            ->assertDontSee('Status antrean')->assertDontSee('Kapasitas vs utilisasi');
         $this->actingAs($admin)->get(route('officer.analytics.index'))->assertForbidden();
-        $this->actingAs($officer)->get(route('officer.analytics.index'))->assertOk()->assertSee('Puskesmas Uji Satu')->assertDontSee('aria-label="Drill-down kecamatan"', false);
+        $this->actingAs($officer)->get(route('officer.analytics.index'))->assertOk()->assertSee('Puskesmas Uji Satu')->assertDontSee('aria-label="Jumlah antrean per wilayah"', false);
         $this->actingAs($officer)->get(route('admin.analytics.data'))->assertForbidden();
         $this->actingAs($citizen)->get(route('admin.analytics.index'))->assertForbidden();
         $this->actingAs($citizen)->get(route('officer.analytics.data'))->assertForbidden();
@@ -36,18 +40,28 @@ class AnalyticsDashboardTest extends TestCase
         $admin = $this->account(['role' => 'ADMIN']);
 
         $response = $this->actingAs($admin)->getJson(route('admin.analytics.data'))->assertOk();
-        // 4 antrean, 1 batal; 3 slot jadwal × tanggal berkapasitas 10 → 3 terisi / 30 = 10%.
+        // 4 antrean, 1 batal. Utilisasi dari fact_utilisasi_jadwal_harian: 4 slot berkapasitas 10
+        // (termasuk 1 slot tanpa pendaftar) → 3 terisi / 40 = 7,5%. Kapasitas tidak dijumlah per baris antrean.
         $response->assertJsonPath('kpi.total', 4)
             ->assertJsonPath('kpi.pasien', 3)
-            ->assertJsonPath('kpi.persen_selesai', 50)
+            ->assertJsonPath('kpi.persen_selesai', 75)
             ->assertJsonPath('kpi.persen_batal', 25)
-            ->assertJsonPath('kpi.persen_utilisasi', 10)
+            ->assertJsonPath('kpi.persen_utilisasi', 7.5)
+            ->assertJsonPath('kpi.terisi', 3)
+            ->assertJsonPath('kpi.kapasitas', 40)
             ->assertJsonPath('region.level', 'kecamatan')
-            ->assertJsonPath('utilization.kapasitas.0', 30)
+            ->assertJsonPath('utilization.0', ['layanan' => 'Poli Umum', 'terisi' => 3, 'kapasitas' => 40, 'sisa' => 37, 'utilisasi' => 7.5])
             ->assertJsonPath('trend.granularity', 'hari')
-            ->assertJsonCount(5, 'statuses')
-            ->assertJsonCount(6, 'trend.data')
-            ->assertJsonPath('daySession.0', ['category' => 'Senin', 'value' => 2, 'group' => 'Pagi']);
+            ->assertJsonCount(4, 'trend.data')
+            // Tidak ada kelompok "Aktif": data warehouse hanya menyimpan status akhir.
+            ->assertJsonPath('trend.data.*.group', ['Selesai', 'Dibatalkan', 'Selesai', 'Dibatalkan'])
+            ->assertJsonMissingPath('statuses')
+            ->assertJsonMissingPath('daySession')
+            // Pola jam: Senin paling padat jam 08 (2 antrean), Selasa jam 09.
+            ->assertJsonPath('hourly.days', ['Senin', 'Selasa'])
+            ->assertJsonPath('hourly.hours', [8, 9, 13])
+            ->assertJsonPath('hourly.peaks.0', ['day' => 'Senin', 'jam' => 8, 'label' => '08.00–08.59', 'rata' => 2])
+            ->assertJsonPath('hourly.peaks.1.label', '09.00–09.59');
 
         // Drill-down ke satu kecamatan, lalu dice dengan bulan.
         $this->actingAs($admin)->getJson(route('admin.analytics.data', ['kecamatan' => 'Kecamatan A', 'tahun' => 2026, 'bulan' => 10]))
@@ -118,9 +132,14 @@ class AnalyticsDashboardTest extends TestCase
             $table->string('sesi');
             $table->text('nama_dokter')->nullable();
         });
+        $schema->create('dim_jam', function (Blueprint $table) {
+            $table->integer('jam_key')->primary();
+            $table->string('label_jam');
+            $table->string('bagian_hari');
+        });
         $schema->create('fact_antrean', function (Blueprint $table) {
             $table->increments('antrean_key');
-            foreach (['waktu_key', 'puskesmas_key', 'layanan_key', 'jadwal_key', 'antrean_id', 'akun_id', 'jumlah_antrean', 'is_completed', 'is_cancelled', 'kapasitas_jadwal'] as $column) {
+            foreach (['waktu_key', 'jam_key', 'puskesmas_key', 'layanan_key', 'jadwal_key', 'antrean_id', 'akun_id', 'jumlah_antrean', 'is_completed', 'is_cancelled', 'kapasitas_jadwal'] as $column) {
                 $table->integer($column);
             }
             $table->string('status_antrean');
@@ -138,19 +157,42 @@ class AnalyticsDashboardTest extends TestCase
         $dw->table('dim_layanan')->insert([['layanan_id' => 1, 'nama_layanan' => 'Poli Umum']]);
         $dw->table('dim_jadwal')->insert([
             ['jadwal_id' => 1, 'hari' => 'SENIN', 'sesi' => 'PAGI', 'nama_dokter' => 'dr. Uji'],
-            ['jadwal_id' => 2, 'hari' => 'SENIN', 'sesi' => 'SIANG', 'nama_dokter' => null],
+            ['jadwal_id' => 2, 'hari' => 'SENIN', 'sesi' => 'SORE', 'nama_dokter' => null],
         ]);
 
-        $fact = fn ($id, $waktu, $puskesmas, $jadwal, $akun, $status) => [
-            'waktu_key' => $waktu, 'puskesmas_key' => $puskesmas, 'layanan_key' => 1, 'jadwal_key' => $jadwal,
+        $dw->table('dim_jam')->insert(array_map(
+            fn ($h) => ['jam_key' => $h, 'label_jam' => sprintf('%02d.00–%02d.59', $h, $h), 'bagian_hari' => $h < 11 ? 'Pagi' : 'Siang'],
+            range(0, 23)
+        ));
+        $fact = fn ($id, $waktu, $jam, $puskesmas, $jadwal, $akun, $status) => [
+            'waktu_key' => $waktu, 'jam_key' => $jam, 'puskesmas_key' => $puskesmas, 'layanan_key' => 1, 'jadwal_key' => $jadwal,
             'antrean_id' => $id, 'akun_id' => $akun, 'status_antrean' => $status, 'jumlah_antrean' => 1,
             'is_completed' => (int) ($status === 'COMPLETED'), 'is_cancelled' => (int) ($status === 'CANCELLED'), 'kapasitas_jadwal' => 10,
         ];
+        // Hanya status akhir (ETL tidak memuat antrean aktif).
+        // 2026-10-05 = Senin (dua antrean jam 08, satu jam 13), 2026-10-06 = Selasa (satu antrean jam 09).
         $dw->table('fact_antrean')->insert([
-            $fact(1, 20261005, 1, 1, 101, 'COMPLETED'),
-            $fact(2, 20261005, 1, 1, 102, 'CANCELLED'),
-            $fact(3, 20261006, 1, 1, 101, 'COMPLETED'),
-            $fact(4, 20261005, 2, 2, 103, 'WAITING'),
+            $fact(1, 20261005, 8, 1, 1, 101, 'COMPLETED'),
+            $fact(2, 20261005, 8, 1, 1, 102, 'CANCELLED'),
+            $fact(3, 20261006, 9, 1, 1, 101, 'COMPLETED'),
+            $fact(4, 20261005, 13, 2, 2, 103, 'COMPLETED'),
+        ]);
+
+        // Fact turunan F1: satu baris per slot jadwal × tanggal, termasuk slot tanpa pendaftar.
+        $schema->create('fact_utilisasi_jadwal_harian', function (Blueprint $table) {
+            foreach (['waktu_key', 'jadwal_key', 'puskesmas_key', 'layanan_key', 'kapasitas', 'jumlah_daftar', 'jumlah_selesai', 'jumlah_batal', 'jumlah_terisi'] as $column) {
+                $table->integer($column);
+            }
+        });
+        $slot = fn ($waktu, $jadwal, $puskesmas, $daftar, $batal) => [
+            'waktu_key' => $waktu, 'jadwal_key' => $jadwal, 'puskesmas_key' => $puskesmas, 'layanan_key' => 1, 'kapasitas' => 10,
+            'jumlah_daftar' => $daftar, 'jumlah_selesai' => $daftar - $batal, 'jumlah_batal' => $batal, 'jumlah_terisi' => $daftar - $batal,
+        ];
+        $dw->table('fact_utilisasi_jadwal_harian')->insert([
+            $slot(20261005, 1, 1, 2, 1),
+            $slot(20261006, 1, 1, 1, 0),
+            $slot(20261005, 2, 2, 1, 0),
+            $slot(20261006, 2, 2, 0, 0),
         ]);
 
         // Tabel agregat dibangun dengan query yang sama seperti ETL.
@@ -178,7 +220,7 @@ class AnalyticsDashboardTest extends TestCase
         $this->actingAs($admin)->getJson(route('admin.analytics.data'))->assertJsonPath('kpi.total', 4);
 
         // Perubahan langsung di data warehouse belum terlihat karena hasil masih dari cache.
-        DB::connection('dw')->table('agg_antrean_harian')->where('status_antrean', 'WAITING')->update(['jumlah_antrean' => 5]);
+        DB::connection('dw')->table('agg_antrean_harian')->where('jadwal_key', 2)->update(['jumlah_antrean' => 5]);
         $this->actingAs($admin)->getJson(route('admin.analytics.data'))->assertJsonPath('kpi.total', 4);
 
         // Setelah ETL mengosongkan cache, angka baru terbaca.

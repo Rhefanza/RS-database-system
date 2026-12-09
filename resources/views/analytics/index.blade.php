@@ -13,17 +13,9 @@
     <div>
         <p class="eyebrow">{{ $isOfficer ? 'Petugas / '.($meta['puskesmas'] ?? 'Puskesmas') : 'Admin / Dinas Kesehatan' }}</p>
         <h1>Dashboard analitik</h1>
-        <p>
-            @if ($isOfficer)
-                Analisis antrean khusus puskesmas tempat Anda bertugas.
-            @else
-                Analisis antrean seluruh kecamatan di Surabaya.
-            @endif
-            Data dibaca dari data warehouse <code>{{ $dwName }}</code> (star schema) yang diperbarui oleh proses ETL.
-        </p>
     </div>
     @if ($coverage && $coverage['total'] > 0)
-        <span class="count">{{ number_format($coverage['total'], 0, ',', '.') }} fakta · {{ $fmtDate($coverage['awal']) }} – {{ $fmtDate($coverage['akhir']) }}</span>
+        <span class="count">{{ number_format($coverage['total'], 0, ',', '.') }} antrean · {{ $fmtDate($coverage['awal']) }} – {{ $fmtDate($coverage['akhir']) }}</span>
     @endif
 </div>
 
@@ -52,16 +44,16 @@
             <button class="button primary" type="submit">Terapkan</button>
             <button class="button ghost" type="button" data-analytics-reset>Reset</button>
         </div>
-        <p class="analytics-muted analytics-filter-note" data-analytics-status aria-live="polite">Satu filter = <strong>slice</strong>; beberapa filter sekaligus = <strong>dice</strong>.</p>
+        <p class="analytics-muted analytics-filter-note" data-analytics-status aria-live="polite"></p>
     </form>
 
     <div data-analytics-body>
         <section class="analytics-kpis" aria-label="Ringkasan">
             <article class="analytics-kpi"><span>Total antrean</span><strong data-kpi="total">–</strong></article>
-            <article class="analytics-kpi"><span>Pasien unik</span><strong data-kpi="pasien">–</strong></article>
-            <article class="analytics-kpi analytics-kpi-liquid"><span>Selesai dilayani</span><div class="analytics-liquid" data-chart="liquid"></div></article>
+            <article class="analytics-kpi"><span>Jumlah pasien</span><strong data-kpi="pasien">–</strong><small>1 orang dihitung sekali</small></article>
+            <article class="analytics-kpi"><span>Selesai dilayani</span><strong data-kpi="persen_selesai">–</strong></article>
             <article class="analytics-kpi"><span>Dibatalkan</span><strong data-kpi="persen_batal">–</strong></article>
-            <article class="analytics-kpi"><span>Utilisasi kapasitas</span><strong data-kpi="persen_utilisasi">–</strong></article>
+            <article class="analytics-kpi"><span>Kuota terisi</span><strong data-kpi="persen_utilisasi">–</strong><small data-kpi="kuota_detail"></small></article>
         </section>
 
         <section class="panel analytics-notice" data-analytics-empty hidden><h2>Tidak ada data untuk filter ini</h2><p>Ubah tahun, bulan, atau dimensi yang dipilih.</p></section>
@@ -78,50 +70,38 @@
                         <div>
                             <p class="eyebrow">Drill-down · <span data-region-level>kecamatan</span></p>
                             <h2 data-region-title>Antrean per kecamatan</h2>
-                            <p class="analytics-muted" data-region-hint>Pilih kecamatan di bawah grafik untuk melihat puskesmas di dalamnya.</p>
+                            <p class="analytics-muted" data-region-hint>Klik batang kecamatan untuk melihat puskesmas di dalamnya.</p>
                         </div>
                         <button class="button ghost" type="button" data-region-up hidden>← Semua kecamatan</button>
                     </header>
-                    <div class="analytics-chart" data-chart="region"></div>
-                    <div class="analytics-drill" data-region-drill aria-label="Drill-down kecamatan"></div>
+                    <ol class="bar-list" data-region-bars aria-label="Jumlah antrean per wilayah"></ol>
                 </section>
             @endunless
 
             <div class="analytics-grid">
-                <section class="panel analytics-card">
+                <section class="panel analytics-card analytics-card-fill">
                     <header><div><p class="eyebrow">Slice · layanan</p><h2>Antrean per layanan</h2><p class="analytics-muted">Bertumpuk menurut status akhir.</p></div></header>
-                    <div class="analytics-chart" data-chart="services"></div>
+                    <div class="analytics-chart analytics-chart-fill" data-chart="services"></div>
                 </section>
                 <section class="panel analytics-card">
-                    <header><div><p class="eyebrow">Kapasitas</p><h2>Kapasitas vs utilisasi</h2><p class="analytics-muted">Batang = kapasitas slot jadwal, garis = % terisi (tanpa yang dibatalkan).</p></div></header>
-                    <div class="analytics-chart" data-chart="utilization"></div>
-                </section>
-                <section class="panel analytics-card">
-                    <header><div><p class="eyebrow">Pivot · hari × sesi</p><h2>Hari dan sesi terpadat</h2></div></header>
-                    <div class="analytics-chart" data-chart="daySession"></div>
-                </section>
-                <section class="panel analytics-card">
-                    <header><div><p class="eyebrow">Komposisi</p><h2>Status antrean</h2></div></header>
-                    <div class="analytics-chart" data-chart="statuses"></div>
+                    <header><div><p class="eyebrow">Kapasitas</p><h2>Kuota terisi per layanan</h2><p class="analytics-muted">Panjang batang = seluruh kuota layanan itu. Bagian gelap = kuota yang terisi (tanpa yang dibatalkan), bagian terang = sisa kuota.</p></div></header>
+                    <ul class="bar-list" data-utilization aria-label="Kuota terisi per layanan"></ul>
+                    <div class="bar-legend" aria-hidden="true"><span><i class="bar-swatch is-filled"></i>Terisi</span><span><i class="bar-swatch"></i>Sisa kuota</span></div>
                 </section>
             </div>
 
             <section class="panel analytics-card analytics-wide">
-                <header><div><p class="eyebrow">Peringkat</p><h2>{{ $isOfficer ? 'Jadwal' : 'Puskesmas' }} utilisasi tertinggi</h2></div></header>
-                <div class="analytics-table-chart" data-chart="rankingHigh"></div>
-            </section>
-            <section class="panel analytics-card analytics-wide">
-                <header><div><p class="eyebrow">Peringkat</p><h2>{{ $isOfficer ? 'Jadwal' : 'Puskesmas' }} utilisasi terendah</h2></div></header>
-                <div class="analytics-table-chart" data-chart="rankingLow"></div>
+                <header><div><p class="eyebrow">Pivot · hari × jam</p><h2>Jam paling padat setiap hari</h2><p class="analytics-muted">Rata-rata antrean yang diambil per jam pada hari itu. Makin gelap makin padat.</p></div></header>
+                <div class="analytics-table-wrap" data-hourly></div>
             </section>
 
-            <section class="panel analytics-card analytics-notes">
-                <h2>Catatan membaca data</h2>
-                <ul>
-                    <li>Utilisasi = antrean yang tidak dibatalkan ÷ kapasitas slot jadwal (jadwal × tanggal) yang memiliki antrean. Kapasitas diambil sekali per slot, bukan dijumlah per antrean.</li>
-                    <li>Data warehouse hanya menyimpan status akhir antrean, sehingga dashboard tidak menampilkan alur pemanggilan maupun rata-rata waktu tunggu.</li>
-                    <li>Status aktif (WAITING/CALLED/SERVING) pada tanggal yang sudah lewat berarti antrean belum dituntaskan sebelum dibersihkan aplikasi.</li>
-                </ul>
+            <section class="panel analytics-card analytics-wide">
+                <header><div><p class="eyebrow">Peringkat</p><h2>{{ $isOfficer ? 'Jadwal' : 'Puskesmas' }} dengan kuota terisi tertinggi</h2></div></header>
+                <div class="analytics-table-wrap" data-ranking="high"></div>
+            </section>
+            <section class="panel analytics-card analytics-wide">
+                <header><div><p class="eyebrow">Peringkat</p><h2>{{ $isOfficer ? 'Jadwal' : 'Puskesmas' }} dengan kuota terisi terendah</h2></div></header>
+                <div class="analytics-table-wrap" data-ranking="low"></div>
             </section>
         </div>
     </div>
@@ -143,10 +123,9 @@
                 tokens: { colorDefault: '#238689', colorText: '#021225', colorTextSecondary: '#526667', colorBackground: '#ffffff', fontFamily: "'DM Sans', Arial, sans-serif" },
             };
             const palettes = {
-                status: ['#238689', '#b42318', '#e0a526'],
-                session: ['#238689', '#021225'],
-                donut: ['#e0a526', '#25c5e9', '#165f62', '#238689', '#b42318'],
+                status: ['#238689', '#b42318'],
             };
+            const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
             const fmt = (value) => Number(value).toLocaleString('id-ID');
             const pct = (value) => Number(value).toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
 
@@ -193,7 +172,8 @@
                 document.querySelector('[data-kpi="pasien"]').textContent = fmt(kpi.pasien);
                 document.querySelector('[data-kpi="persen_batal"]').textContent = pct(kpi.persen_batal);
                 document.querySelector('[data-kpi="persen_utilisasi"]').textContent = pct(kpi.persen_utilisasi);
-                draw('liquid', { type: 'liquid', percent: kpi.persen_selesai / 100, shape: 'circle' });
+                document.querySelector('[data-kpi="kuota_detail"]').textContent = `${fmt(kpi.terisi)} dari ${fmt(kpi.kapasitas)} kuota`;
+                document.querySelector('[data-kpi="persen_selesai"]').textContent = pct(kpi.persen_selesai);
 
                 const empty = kpi.total === 0;
                 emptyNotice.hidden = !empty;
@@ -205,50 +185,73 @@
 
                 if (data.region) renderRegion(data.region);
 
+                renderUtilization(data.utilization);
                 draw('services', { type: 'column', data: data.services, stack: true, label: false, axisXTitle: 'Layanan', axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } });
-                draw('utilization', {
-                    type: 'dual-axes',
-                    categories: data.utilization.categories,
-                    series: [
-                        { type: 'column', data: data.utilization.kapasitas, axisYTitle: 'Kapasitas' },
-                        { type: 'line', data: data.utilization.utilisasi, axisYTitle: 'Utilisasi (%)' },
-                    ],
-                    axisXTitle: 'Layanan',
-                    style: { palette: palettes.session, startAtZero: true },
-                });
-                draw('daySession', { type: 'column', data: data.daySession, group: true, label: false, axisXTitle: 'Hari', axisYTitle: 'Jumlah antrean', style: { palette: palettes.session } });
-                draw('statuses', { type: 'pie', data: data.statuses, innerRadius: 0.6, style: { palette: palettes.donut } });
+                renderHourly(data.hourly);
 
-                const tableRows = (rows) => rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) =>
-                    [key, typeof value === 'number' ? (key.includes('%') ? pct(value) : fmt(value)) : value])));
-                draw('rankingHigh', { type: 'table', data: tableRows(data.ranking.highest) });
-                draw('rankingLow', { type: 'table', data: tableRows(data.ranking.lowest) });
+                renderRanking('high', data.ranking.highest);
+                renderRanking('low', data.ranking.lowest);
             }
 
+            // Drill-down: setiap batang kecamatan adalah tombol, jadi bisa diklik langsung (juga lewat keyboard).
             function renderRegion(region) {
                 const isDistrict = region.level === 'kecamatan';
-                const chartEl = document.querySelector('[data-chart="region"]');
-                chartEl.style.height = `${Math.max(240, region.data.length * 24 + 60)}px`;
                 document.querySelector('[data-region-level]').textContent = isDistrict ? 'kecamatan' : 'puskesmas';
                 document.querySelector('[data-region-title]').textContent = isDistrict ? 'Antrean per kecamatan' : `Puskesmas di ${region.kecamatan}`;
                 document.querySelector('[data-region-hint]').hidden = !isDistrict;
                 document.querySelector('[data-region-up]').hidden = isDistrict;
-                draw('region', { type: 'bar', data: region.data, label: false, axisXTitle: isDistrict ? 'Kecamatan' : 'Puskesmas', axisYTitle: 'Jumlah antrean' });
 
-                // GPT-Vis tidak menyediakan event klik, sehingga drill-down memakai tombol per kecamatan.
-                const drill = document.querySelector('[data-region-drill]');
-                drill.innerHTML = '';
-                drill.hidden = !isDistrict;
-                if (!isDistrict) return;
-                region.data.forEach((row) => {
-                    const button = document.createElement('button');
-                    button.type = 'button';
-                    button.className = 'analytics-chip';
-                    button.innerHTML = `<span></span><small>${fmt(row.value)}</small>`;
-                    button.querySelector('span').textContent = row.category;
-                    button.addEventListener('click', () => setFilter('kecamatan', row.category));
-                    drill.appendChild(button);
-                });
+                const list = document.querySelector('[data-region-bars]');
+                const max = Math.max(1, ...region.data.map((row) => row.value));
+                list.innerHTML = region.data.map((row) => {
+                    const bar = `<span class="bar-name">${esc(row.category)}</span>
+                        <span class="bar-track is-plain"><span class="bar-fill" style="width:${(row.value / max) * 100}%"></span></span>
+                        <span class="bar-value">${fmt(row.value)}</span>`;
+                    return isDistrict
+                        ? `<li><button type="button" class="bar-row is-clickable" data-kecamatan="${esc(row.category)}" title="Lihat puskesmas di ${esc(row.category)}">${bar}</button></li>`
+                        : `<li><div class="bar-row">${bar}</div></li>`;
+                }).join('');
+                list.querySelectorAll('[data-kecamatan]').forEach((button) =>
+                    button.addEventListener('click', () => setFilter('kecamatan', button.dataset.kecamatan)));
+            }
+
+            function renderUtilization(rows) {
+                document.querySelector('[data-utilization]').innerHTML = rows.map((row) => `
+                    <li class="bar-row">
+                        <span class="bar-name">${esc(row.layanan)}</span>
+                        <span class="bar-track" title="${fmt(row.terisi)} terisi dari ${fmt(row.kapasitas)} kuota"><span class="bar-fill" style="width:${Math.min(100, row.utilisasi)}%"></span></span>
+                        <span class="bar-value"><strong>${pct(row.utilisasi)}</strong><small>${fmt(row.terisi)} / ${fmt(row.kapasitas)}</small></span>
+                    </li>`).join('') || '<li class="analytics-muted">Tidak ada jadwal aktif untuk filter ini.</li>';
+            }
+
+            // Tabel peringkat memakai tabel HTML selebar kartu, kolom angka rata kanan.
+            function renderRanking(key, rows) {
+                const wrap = document.querySelector(`[data-ranking="${key}"]`);
+                if (!rows.length) { wrap.innerHTML = '<p class="analytics-muted">Tidak ada data untuk filter ini.</p>'; return; }
+                const columns = Object.keys(rows[0]);
+                const isNum = (col) => typeof rows[0][col] === 'number';
+                const cell = (col, value) => isNum(col) ? (col.includes('%') ? pct(value) : fmt(value)) : esc(value);
+                wrap.innerHTML = `<table class="analytics-table ranking-table"><thead><tr>${
+                    columns.map((col) => `<th scope="col"${isNum(col) ? ' class="num"' : ''}>${esc(col)}</th>`).join('')
+                }</tr></thead><tbody>${
+                    rows.map((row) => `<tr>${columns.map((col) => `<td${isNum(col) ? ' class="num"' : ''}>${cell(col, row[col])}</td>`).join('')}</tr>`).join('')
+                }</tbody></table>`;
+            }
+
+            function renderHourly(hourly) {
+                const wrap = document.querySelector('[data-hourly]');
+                if (!hourly.cells.length) { wrap.innerHTML = '<p class="analytics-muted">Belum ada data jam ambil antrean.</p>'; return; }
+                const byKey = Object.fromEntries(hourly.cells.map((cell) => [`${cell.day}|${cell.jam}`, cell]));
+                const max = Math.max(1, ...hourly.cells.map((cell) => cell.rata));
+                const hourLabel = (h) => `${String(h).padStart(2, '0')}.00`;
+                wrap.innerHTML = `<table class="hour-heat"><thead><tr><th scope="col">Hari</th>${hourly.hours.map((h) => `<th scope="col">${hourLabel(h)}</th>`).join('')}</tr></thead><tbody>${
+                    hourly.days.map((day) => `<tr><th scope="row">${esc(day)}</th>${hourly.hours.map((h) => {
+                        const cell = byKey[`${day}|${h}`];
+                        if (!cell) return '<td class="heat-0" title="Tidak ada antrean">–</td>';
+                        const level = Math.min(4, Math.floor((cell.rata / max) * 5));
+                        return `<td class="heat-${level + 1}" title="${esc(day)} ${hourLabel(h)}: rata-rata ${cell.rata.toLocaleString('id-ID')} antrean">${cell.rata.toLocaleString('id-ID', { maximumFractionDigits: 1 })}</td>`;
+                    }).join('')}</tr>`).join('')
+                }</tbody></table>`;
             }
 
             form.addEventListener('submit', (event) => { event.preventDefault(); load(); });

@@ -16,19 +16,21 @@ use Illuminate\Support\Facades\DB;
  * Catatan ukuran:
  * - kapasitas_jadwal berulang di setiap baris antrean pada jadwal & tanggal yang sama, sehingga
  *   kapasitas selalu diambil MAX per (jadwal, tanggal) lalu dijumlahkan, tidak pernah di-SUM per baris.
- * - Utilisasi = antrean yang tidak dibatalkan / kapasitas slot (jadwal × tanggal) yang memiliki antrean.
- * - DW hanya menyimpan status akhir antrean, sehingga tidak ada metrik waktu tunggu.
+ * - Utilisasi = Σ terisi ÷ Σ kapasitas dari fact_utilisasi_jadwal_harian: satu baris per jadwal AKTIF × tanggal,
+ *   termasuk slot tanpa pendaftar (kapasitas kosong ikut dihitung). Terisi = daftar − batal − antrean kedaluwarsa.
+ *   Karena dijumlah dulu baru dibagi, hasilnya rasio seluruh kuota (berbobot kapasitas), bukan rata-rata persen.
+ * - DW hanya menyimpan status akhir antrean, sehingga status sementara (menunggu, dipanggil, dilayani)
+ *   tidak dianalisis dan tidak ada metrik waktu tunggu.
  *
  * Kinerja:
- * - Hampir semua query membaca agg_antrean_harian (fakta yang sudah dijumlahkan per tanggal × jadwal × status),
- *   bukan fact_antrean. Hanya "pasien unik" (COUNT DISTINCT akun_id) yang tetap membaca fact_antrean.
+ * - Total, tren, dan wilayah membaca agg_antrean_harian; kapasitas membaca fact_utilisasi_jadwal_harian.
+ *   Hanya jumlah pasien (COUNT DISTINCT akun_id) dan pola jam yang membaca fact_antrean.
  * - Hasil di-cache per kombinasi filter dan dikosongkan setiap kali ETL selesai (flushCache()).
  */
 class WarehouseAnalytics
 {
-    public const STATUS_GROUPS = ['Selesai', 'Dibatalkan', 'Aktif'];
-
-    private const STATUSES = ['WAITING', 'CALLED', 'SERVING', 'COMPLETED', 'CANCELLED'];
+    /** Fakta hanya berisi status akhir (lihat ETL), jadi kelompok status hanya Selesai dan Dibatalkan. */
+    public const STATUS_GROUPS = ['Selesai', 'Dibatalkan'];
 
     private const DAYS = [1 => 'Senin', 2 => 'Selasa', 3 => 'Rabu', 4 => 'Kamis', 5 => 'Jumat', 6 => 'Sabtu', 7 => 'Minggu'];
 
@@ -39,7 +41,7 @@ class WarehouseAnalytics
 
     private const MAX_WEEKLY_DATES = 180;
 
-    private const STATUS_GROUP_SQL = "CASE f.status_antrean WHEN 'COMPLETED' THEN 'Selesai' WHEN 'CANCELLED' THEN 'Dibatalkan' ELSE 'Aktif' END";
+    private const STATUS_GROUP_SQL = "CASE f.status_antrean WHEN 'COMPLETED' THEN 'Selesai' ELSE 'Dibatalkan' END";
 
     private const CACHE_VERSION_KEY = 'dw-analytics:version';
 
@@ -51,6 +53,12 @@ class WarehouseAnalytics
     public static function flushCache(): void
     {
         Cache::forever(self::CACHE_VERSION_KEY, (string) microtime(true));
+    }
+
+    /** Versi cache saat ini; dipakai juga oleh dashboard publik agar ikut kosong setiap ETL selesai. */
+    public static function cacheVersion(): string
+    {
+        return (string) Cache::get(self::CACHE_VERSION_KEY, '0');
     }
 
     /**
@@ -80,18 +88,31 @@ class WarehouseAnalytics
                  JOIN dim_jadwal j    ON j.jadwal_key    = f.jadwal_key
                  {$where}";
 
-        $kpi = $this->kpi($from, $bindings, $where);
+        $slotFrom = $this->slotFrom($where);
 
         return [
-            'kpi' => $kpi,
+            'kpi' => $this->kpi($from, $bindings, $where),
             'trend' => $this->trend($from, $bindings),
             'region' => $this->puskesmasId ? null : $this->region($from, $bindings),
             'services' => $this->services($from, $bindings),
-            'utilization' => $this->utilization($from, $bindings),
-            'daySession' => $this->daySession($from, $bindings),
-            'statuses' => $this->statuses($from, $bindings),
-            'ranking' => $this->puskesmasId ? $this->scheduleRanking($from, $bindings) : $this->puskesmasRanking($from, $bindings),
+            'utilization' => $this->utilization($slotFrom, $bindings),
+            'hourly' => $this->hourly($where, $bindings),
+            'ranking' => $this->puskesmasId ? $this->scheduleRanking($slotFrom, $bindings) : $this->puskesmasRanking($slotFrom, $bindings),
         ];
+    }
+
+    /**
+     * fact_utilisasi_jadwal_harian (alias "f") dengan dimensi yang sama seperti agregat, sehingga klausa WHERE
+     * dari where() dapat dipakai ulang. Satu baris = satu slot jadwal × tanggal, jadi kapasitas aman dijumlahkan.
+     */
+    private function slotFrom(string $where): string
+    {
+        return "FROM fact_utilisasi_jadwal_harian f
+                JOIN dim_waktu w     ON w.waktu_key     = f.waktu_key
+                JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key
+                JOIN dim_layanan l   ON l.layanan_key   = f.layanan_key
+                JOIN dim_jadwal j    ON j.jadwal_key    = f.jadwal_key
+                {$where}";
     }
 
     /** @return array<string, mixed> */
@@ -157,29 +178,20 @@ class WarehouseAnalytics
         return [$conditions ? 'WHERE '.implode(' AND ', $conditions) : '', $bindings];
     }
 
-    /** Satu baris per slot (jadwal × tanggal): kapasitas diambil sekali, bukan dijumlah per antrean. */
-    private function slots(string $from, string $extraColumns = '', string $extraGroup = ''): string
-    {
-        return "SELECT f.jadwal_key, f.waktu_key{$extraColumns},
-                       SUM(f.jumlah_antrean) AS jumlah,
-                       SUM(f.jumlah_antrean) - SUM(f.jumlah_batal) AS terisi,
-                       SUM(f.jumlah_selesai) AS selesai,
-                       SUM(f.jumlah_batal) AS batal,
-                       MAX(f.kapasitas_jadwal) AS kapasitas
-                {$from}
-                GROUP BY f.jadwal_key, f.waktu_key{$extraGroup}";
-    }
-
     private function kpi(string $from, array $bindings, string $where): array
     {
         $row = $this->dw->selectOne(
-            'SELECT COALESCE(SUM(x.jumlah), 0) AS total, COALESCE(SUM(x.terisi), 0) AS terisi,
-                    COALESCE(SUM(x.selesai), 0) AS selesai, COALESCE(SUM(x.batal), 0) AS batal,
-                    COALESCE(SUM(x.kapasitas), 0) AS kapasitas
-             FROM ('.$this->slots($from).') x',
+            "SELECT COALESCE(SUM(f.jumlah_antrean), 0) AS total, COALESCE(SUM(f.jumlah_selesai), 0) AS selesai,
+                    COALESCE(SUM(f.jumlah_batal), 0) AS batal {$from}",
             $bindings
         );
-        // Pasien unik tidak dapat dijumlahkan dari agregat, jadi dihitung dari fakta dengan join seperlunya saja.
+        // Utilisasi dari fact_utilisasi_jadwal_harian: slot jadwal aktif tanpa pendaftar ikut dihitung sebagai kuota kosong.
+        $slots = $this->dw->selectOne(
+            'SELECT COALESCE(SUM(f.jumlah_terisi), 0) AS terisi, COALESCE(SUM(f.kapasitas), 0) AS kapasitas '.$this->slotFrom($where),
+            $bindings
+        );
+        // Jumlah pasien = akun berbeda (1 orang dihitung sekali walau antre berkali-kali). Tidak dapat dijumlahkan
+        // dari agregat, jadi dihitung dari fakta dengan join seperlunya saja.
         $joins = (str_contains($where, 'w.') ? ' JOIN dim_waktu w ON w.waktu_key = f.waktu_key' : '')
             .(str_contains($where, 'p.') ? ' JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key' : '');
         $pasien = $this->dw->selectOne("SELECT COUNT(DISTINCT f.akun_id) AS jumlah FROM fact_antrean f{$joins} {$where}", $bindings);
@@ -189,7 +201,9 @@ class WarehouseAnalytics
             'pasien' => (int) $pasien->jumlah,
             'persen_selesai' => $this->percent($row->selesai, $row->total),
             'persen_batal' => $this->percent($row->batal, $row->total),
-            'persen_utilisasi' => $this->percent($row->terisi, $row->kapasitas),
+            'persen_utilisasi' => $this->percent($slots->terisi, $slots->kapasitas),
+            'terisi' => (int) $slots->terisi,
+            'kapasitas' => (int) $slots->kapasitas,
         ];
     }
 
@@ -269,67 +283,85 @@ class WarehouseAnalytics
         return $data;
     }
 
-    /** Kapasitas vs utilisasi per layanan (dual-axes). */
-    private function utilization(string $from, array $bindings): array
+    /** Kuota terisi vs sisa kuota per layanan (satu skala: jumlah kuota). */
+    private function utilization(string $slotFrom, array $bindings): array
     {
         $rows = $this->dw->select(
-            'SELECT x.nama_layanan, SUM(x.terisi) AS terisi, SUM(x.kapasitas) AS kapasitas
-             FROM ('.$this->slots($from, ', l.nama_layanan', ', l.nama_layanan').') x
-             GROUP BY x.nama_layanan ORDER BY kapasitas DESC',
+            "SELECT l.nama_layanan, SUM(f.jumlah_terisi) AS terisi, SUM(f.kapasitas) AS kapasitas
+             {$slotFrom} GROUP BY l.nama_layanan HAVING SUM(f.kapasitas) > 0",
             $bindings
         );
 
-        return [
-            'categories' => array_map(fn ($row) => $row->nama_layanan, $rows),
-            'kapasitas' => array_map(fn ($row) => (int) $row->kapasitas, $rows),
-            'terisi' => array_map(fn ($row) => (int) $row->terisi, $rows),
-            'utilisasi' => array_map(fn ($row) => $this->percent($row->terisi, $row->kapasitas), $rows),
-        ];
-    }
-
-    /** Hari × sesi (column grouped). Hari dihitung di PHP agar tidak bergantung pada bahasa nama_hari. */
-    private function daySession(string $from, array $bindings): array
-    {
-        $rows = $this->dw->select("SELECT w.tanggal, j.sesi, SUM(f.jumlah_antrean) AS total {$from} GROUP BY w.tanggal, j.sesi", $bindings);
-
-        $values = [];
-        foreach ($rows as $row) {
-            $day = Carbon::parse($row->tanggal)->dayOfWeekIso;
-            $session = $row->sesi === 'PAGI' ? 'Pagi' : 'Siang';
-            $values[$day][$session] = ($values[$day][$session] ?? 0) + (int) $row->total;
-        }
-        ksort($values);
-
-        $data = [];
-        foreach ($values as $day => $sessions) {
-            foreach (['Pagi', 'Siang'] as $session) {
-                $data[] = ['category' => self::DAYS[$day], 'value' => $sessions[$session] ?? 0, 'group' => $session];
-            }
-        }
-
-        return $data;
-    }
-
-    /** Komposisi lima status antrean (pie donut). */
-    private function statuses(string $from, array $bindings): array
-    {
-        $totals = collect($this->dw->select("SELECT f.status_antrean, SUM(f.jumlah_antrean) AS total {$from} GROUP BY f.status_antrean", $bindings))
-            ->mapWithKeys(fn ($row) => [$row->status_antrean => (int) $row->total]);
-
-        return collect(self::STATUSES)
-            // Semua status selalu dikirim (meski 0) agar urutan warna di chart tetap konsisten.
-            ->map(fn ($status) => ['category' => $status, 'value' => $totals[$status] ?? 0])
+        return collect($rows)
+            ->map(fn ($row) => [
+                'layanan' => $row->nama_layanan,
+                'terisi' => (int) $row->terisi,
+                'kapasitas' => (int) $row->kapasitas,
+                'sisa' => max(0, (int) $row->kapasitas - (int) $row->terisi),
+                'utilisasi' => $this->percent($row->terisi, $row->kapasitas),
+            ])
+            ->sortByDesc('utilisasi')
+            ->values()
             ->all();
     }
 
-    /** Admin: puskesmas dengan utilisasi tertinggi dan terendah. */
-    private function puskesmasRanking(string $from, array $bindings): array
+    /**
+     * Pola jam: hari × jam ambil antrean (fact_antrean.jam_key → dim_jam). Nilai = rata-rata antrean per tanggal
+     * pada hari itu, supaya hari yang lebih sering muncul dalam rentang tidak terlihat lebih padat.
+     */
+    private function hourly(string $where, array $bindings): array
+    {
+        $joins = ' JOIN dim_waktu w ON w.waktu_key = f.waktu_key JOIN dim_jam jm ON jm.jam_key = f.jam_key'
+            .(str_contains($where, 'p.') ? ' JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key' : '');
+        // Hari dihitung di PHP dari tanggal agar query tidak bergantung pada fungsi tanggal khusus MySQL.
+        $rows = $this->dw->select(
+            "SELECT w.tanggal, jm.jam_key AS jam, jm.label_jam, SUM(f.jumlah_antrean) AS total
+             FROM fact_antrean f{$joins} {$where}
+             GROUP BY w.tanggal, jm.jam_key, jm.label_jam",
+            $bindings
+        );
+
+        $totals = [];
+        $labels = [];
+        $dates = [];
+        foreach ($rows as $row) {
+            $day = Carbon::parse($row->tanggal)->dayOfWeekIso;
+            $totals[$day][(int) $row->jam] = ($totals[$day][(int) $row->jam] ?? 0) + (int) $row->total;
+            $labels[(int) $row->jam] = $row->label_jam;
+            $dates[$day][$row->tanggal] = true;
+        }
+        ksort($totals);
+
+        $cells = [];
+        $peaks = [];
+        foreach ($totals as $day => $hours) {
+            ksort($hours);
+            foreach ($hours as $hour => $total) {
+                $average = round($total / count($dates[$day]), 1);
+                $cells[] = ['day' => self::DAYS[$day], 'jam' => $hour, 'rata' => $average, 'total' => $total];
+                if (! isset($peaks[$day]) || $average > $peaks[$day]['rata']) {
+                    $peaks[$day] = ['day' => self::DAYS[$day], 'jam' => $hour, 'label' => $labels[$hour], 'rata' => $average];
+                }
+            }
+        }
+        $hours = array_values(array_unique(array_map(fn ($cell) => $cell['jam'], $cells)));
+        sort($hours);
+
+        return [
+            'days' => array_values(array_intersect_key(self::DAYS, $totals)),
+            'hours' => $hours,
+            'cells' => $cells,
+            'peaks' => array_values($peaks),
+        ];
+    }
+
+    /** Admin: puskesmas dengan kuota terisi tertinggi dan terendah. */
+    private function puskesmasRanking(string $slotFrom, array $bindings): array
     {
         $rows = $this->dw->select(
-            'SELECT x.nama_puskesmas, x.kecamatan, SUM(x.jumlah) AS jumlah, SUM(x.terisi) AS terisi,
-                    SUM(x.batal) AS batal, SUM(x.kapasitas) AS kapasitas
-             FROM ('.$this->slots($from, ', p.nama_puskesmas, p.kecamatan', ', p.nama_puskesmas, p.kecamatan').') x
-             GROUP BY x.nama_puskesmas, x.kecamatan',
+            "SELECT p.nama_puskesmas, p.kecamatan, SUM(f.jumlah_daftar) AS jumlah, SUM(f.jumlah_terisi) AS terisi,
+                    SUM(f.jumlah_batal) AS batal, SUM(f.kapasitas) AS kapasitas
+             {$slotFrom} GROUP BY p.puskesmas_key, p.nama_puskesmas, p.kecamatan HAVING SUM(f.kapasitas) > 0",
             $bindings
         );
 
@@ -337,26 +369,25 @@ class WarehouseAnalytics
             'Puskesmas' => $row->nama_puskesmas,
             'Kecamatan' => $row->kecamatan,
             'Antrean' => (int) $row->jumlah,
-            'Kapasitas' => (int) $row->kapasitas,
-            'Utilisasi (%)' => $this->percent($row->terisi, $row->kapasitas),
+            'Kuota' => (int) $row->kapasitas,
+            'Kuota terisi (%)' => $this->percent($row->terisi, $row->kapasitas),
             'Batal (%)' => $this->percent($row->batal, $row->jumlah),
-        ])->sortByDesc('Utilisasi (%)')->values();
+        ])->sortByDesc('Kuota terisi (%)')->values();
 
         return [
             'title' => 'Utilisasi puskesmas',
             'highest' => $ranked->take(10)->values()->all(),
-            'lowest' => $ranked->sortBy('Utilisasi (%)')->take(10)->values()->all(),
+            'lowest' => $ranked->sortBy('Kuota terisi (%)')->take(10)->values()->all(),
         ];
     }
 
     /** Petugas: utilisasi per jadwal di puskesmasnya. */
-    private function scheduleRanking(string $from, array $bindings): array
+    private function scheduleRanking(string $slotFrom, array $bindings): array
     {
         $rows = $this->dw->select(
-            'SELECT x.nama_layanan, x.hari, x.sesi, x.nama_dokter, SUM(x.jumlah) AS jumlah, SUM(x.terisi) AS terisi,
-                    SUM(x.batal) AS batal, SUM(x.kapasitas) AS kapasitas
-             FROM ('.$this->slots($from, ', l.nama_layanan, j.hari, j.sesi, j.nama_dokter', ', l.nama_layanan, j.hari, j.sesi, j.nama_dokter').') x
-             GROUP BY x.jadwal_key, x.nama_layanan, x.hari, x.sesi, x.nama_dokter',
+            "SELECT l.nama_layanan, j.hari, j.sesi, j.nama_dokter, SUM(f.jumlah_daftar) AS jumlah, SUM(f.jumlah_terisi) AS terisi,
+                    SUM(f.jumlah_batal) AS batal, SUM(f.kapasitas) AS kapasitas
+             {$slotFrom} GROUP BY f.jadwal_key, l.nama_layanan, j.hari, j.sesi, j.nama_dokter HAVING SUM(f.kapasitas) > 0",
             $bindings
         );
 
@@ -365,14 +396,14 @@ class WarehouseAnalytics
             'Jadwal' => ucfirst(strtolower((string) $row->hari)).' · '.ucfirst(strtolower((string) $row->sesi)),
             'Dokter' => $row->nama_dokter ?: '-',
             'Antrean' => (int) $row->jumlah,
-            'Utilisasi (%)' => $this->percent($row->terisi, $row->kapasitas),
+            'Kuota terisi (%)' => $this->percent($row->terisi, $row->kapasitas),
             'Batal (%)' => $this->percent($row->batal, $row->jumlah),
-        ])->sortByDesc('Utilisasi (%)')->values();
+        ])->sortByDesc('Kuota terisi (%)')->values();
 
         return [
             'title' => 'Utilisasi jadwal',
             'highest' => $ranked->take(10)->values()->all(),
-            'lowest' => $ranked->sortBy('Utilisasi (%)')->take(10)->values()->all(),
+            'lowest' => $ranked->sortBy('Kuota terisi (%)')->take(10)->values()->all(),
         ];
     }
 
