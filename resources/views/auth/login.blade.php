@@ -10,27 +10,30 @@
             <label>Kata sandi<input type="password" name="password" required></label>
             <button class="button primary" type="submit">Masuk</button>
         </form>
-        {{-- Akun dummy untuk demo. Kata sandi disembunyikan sampai pengguna menekan tombol. --}}
-        <div class="demo-box" data-demo-accounts>
-            <div class="demo-box-head">
-                <strong>Akun dummy</strong>
-                <button class="link-button" type="button" data-demo-toggle aria-pressed="false">Tampilkan kata sandi</button>
+        {{-- Akun demo: menekan salah satu peran mengisi email dan kata sandi di form, lalu pengguna menekan "Masuk". --}}
+        <details class="demo-box" data-demo-accounts>
+            <summary>Coba dengan akun demo</summary>
+            <p>Pilih peran untuk mengisi email dan kata sandi secara otomatis, lalu tekan <strong>Masuk</strong>.</p>
+            <div class="demo-roles">
+                @foreach ([
+                    ['label' => 'Admin / Dinkes', 'email' => 'admin@puskesmas.test'],
+                    ['label' => 'Petugas', 'email' => 'petugas_asemrowo@test'],
+                    ['label' => 'Masyarakat', 'email' => 'masyarakat1@puskesmas.test'],
+                ] as $demo)
+                    <button class="demo-role" type="button" data-demo-email="{{ $demo['email'] }}" data-demo-password="password" aria-pressed="false">{{ $demo['label'] }}</button>
+                @endforeach
             </div>
-            @foreach (['admin@puskesmas.test', 'petugas_asemrowo@test', 'masyarakat1@puskesmas.test'] as $demoEmail)
-                <code>{{ $demoEmail }} / <span data-demo-password data-value="password">••••••••</span></code>
-            @endforeach
-        </div>
+        </details>
         <script>
             (() => {
-                const toggle = document.querySelector('[data-demo-toggle]');
-                toggle.addEventListener('click', () => {
-                    const show = toggle.getAttribute('aria-pressed') !== 'true';
-                    toggle.setAttribute('aria-pressed', String(show));
-                    toggle.textContent = show ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi';
-                    document.querySelectorAll('[data-demo-password]').forEach((el) => {
-                        el.textContent = show ? el.dataset.value : '••••••••';
-                    });
-                });
+                const form = document.querySelector('form[action="{{ route('login.store') }}"]');
+                const buttons = document.querySelectorAll('[data-demo-email]');
+                buttons.forEach((button) => button.addEventListener('click', () => {
+                    form.elements.email.value = button.dataset.demoEmail;
+                    form.elements.password.value = button.dataset.demoPassword;
+                    buttons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
+                    form.querySelector('button[type="submit"]').focus();
+                }));
             })();
         </script>
         <p>Belum punya akun masyarakat? <a href="{{ route('activation.create') }}">Aktivasi dengan NIK</a>.</p>
