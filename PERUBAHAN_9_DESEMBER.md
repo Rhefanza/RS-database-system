@@ -127,6 +127,20 @@ pelayanan selesai.
 - Kuota terisi 42,7%. Senin paling ramai (64,8%) dan Sabtu paling longgar (34,4%).
 - Jam paling padat setiap hari adalah 07.00–07.59. Antrean menyebar sampai jam 16 karena ada sesi sore.
 
+## Penggabungan dengan `main`
+Di `main` ada commit `6f3b4e1` ("Add one-page dashboards for admin, officer, and public") yang
+merombak dashboard admin dan petugas menjadi `admin.blade.php` dan `officer.blade.php`. Branch ini
+sebelumnya (commit `b52d3c8`) sengaja hanya mengambil dashboard publik dari commit itu, dan semua
+masukan dosen dikerjakan di atas dashboard admin/petugas yang lama (`analytics/index.blade.php`).
+
+Saat `main` digabung ke branch ini:
+- Dashboard admin dan petugas memakai **versi branch**. `admin.blade.php` dan `officer.blade.php` dari `main` tidak dipakai.
+- `FACT_DAN_DASHBOARD.md` dari `main` dipertahankan, tetapi isinya disesuaikan:
+  - ditambah `dim_jam` dan catatan bahwa gudang data hanya memuat status final;
+  - definisi kuota terisi diperbarui;
+  - tabel komponen dashboard disesuaikan dengan dashboard yang dipakai sekarang.
+- `README.md` disesuaikan dengan cara yang sama.
+
 ## Cara menjalankan
 ```bash
 php artisan migrate
