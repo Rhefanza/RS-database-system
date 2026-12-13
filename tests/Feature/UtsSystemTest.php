@@ -303,10 +303,11 @@ class UtsSystemTest extends TestCase
         $secondQueue = Queue::where('akun_id', $secondCitizen->akun_id)->firstOrFail();
         $secondQueue->update(['status_antrean' => 'COMPLETED']);
 
-        $this->actingAs($first)->post(route('my-queues.store', $schedule), ['tanggal_daftar' => today()->toDateString()])
-            ->assertRedirect(route('my-queues.index'));
-        $this->assertSame(1, Queue::active()->count());
-        $this->assertDatabaseCount('antrean', 2);
+        // Antrean yang selesai tetap memakai kuota harian, jadi pendaftar baru ditolak.
+        $this->actingAs($first)->from(route('puskesmas.show', $relation->puskesmas))->post(route('my-queues.store', $schedule), ['tanggal_daftar' => today()->toDateString()])
+            ->assertSessionHas('error', 'Kapasitas antrean sudah penuh.');
+        $this->assertSame(0, Queue::active()->count());
+        $this->assertDatabaseCount('antrean', 1);
         $this->get(route('my-queues.index'))
             ->assertOk()
             ->assertSee('Antrean aktif saya')
@@ -644,8 +645,31 @@ class UtsSystemTest extends TestCase
         $replacement->update(['status_antrean' => 'CANCELLED']);
         $this->get(route('my-queues.index'))->assertDontSee('Antrean dibatalkan')->assertDontSee('Hapus antrean');
         $this->actingAs($owner)->get(route('my-queues.index'))->assertDontSee('Antrean dibatalkan');
-        $this->actingAs($other)->delete(route('my-queues.destroy', $replacement))->assertSessionHas('success');
-        $this->assertDatabaseCount('antrean', 0);
+        $this->actingAs($other)->delete(route('my-queues.destroy', $replacement))->assertSessionHas('error');
+        $this->assertDatabaseHas('antrean', ['antrean_id' => $replacement->antrean_id, 'status_antrean' => 'CANCELLED']);
+    }
+
+    public function test_completed_queue_keeps_using_daily_quota_but_cancelled_queue_frees_it(): void
+    {
+        [$relation] = $this->twoRelations();
+        $day = ['Sunday' => 'MINGGU', 'Monday' => 'SENIN', 'Tuesday' => 'SELASA', 'Wednesday' => 'RABU', 'Thursday' => 'KAMIS', 'Friday' => 'JUMAT', 'Saturday' => 'SABTU'][today()->format('l')];
+        $schedule = Schedule::create(['puskesmas_id' => $relation->puskesmas_id, 'layanan_id' => $relation->layanan_id,
+            'hari' => $day, 'jam_buka' => '08:00', 'jam_tutup' => '12:00', 'kapasitas' => 1, 'status' => 'AKTIF']);
+        $first = $this->account(['role' => 'MASYARAKAT', 'nik' => '3578010101900090']);
+        $second = $this->account(['role' => 'MASYARAKAT', 'nik' => '3578010101900091']);
+        $payload = ['tanggal_daftar' => today()->toDateString()];
+
+        $this->actingAs($first)->post(route('my-queues.store', $schedule), $payload)->assertSessionHas('success');
+        Queue::firstOrFail()->update(['status_antrean' => 'COMPLETED']);
+
+        // Kuota 1 sudah terpakai oleh antrean yang selesai: pendaftar berikutnya ditolak.
+        $this->actingAs($second)->post(route('my-queues.store', $schedule), $payload)->assertSessionHas('error', 'Kapasitas antrean sudah penuh.');
+        $this->assertDatabaseCount('antrean', 1);
+
+        // Pembatalan membebaskan kuota.
+        Queue::firstOrFail()->update(['status_antrean' => 'CANCELLED']);
+        $this->actingAs($second)->post(route('my-queues.store', $schedule), $payload)->assertSessionHas('success');
+        $this->assertDatabaseCount('antrean', 2);
     }
 
     private function citizen(array $attributes = []): User

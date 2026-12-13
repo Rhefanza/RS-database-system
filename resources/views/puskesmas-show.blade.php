@@ -19,7 +19,7 @@
                     $date = today()->copy()->addDays($daysAhead);
                     $used = $schedule->queues->filter(fn ($queue) => $queue->tanggal_daftar->isSameDay($date))->count();
                     $existingQueue = auth()->check() && auth()->user()->role === 'MASYARAKAT'
-                        ? $schedule->queues->first(fn ($queue) => (int) $queue->akun_id === (int) auth()->user()->akun_id && $queue->tanggal_daftar->isSameDay($date))
+                        ? $schedule->queues->first(fn ($queue) => in_array($queue->status_antrean, \App\Models\Queue::ACTIVE_STATUSES, true) && (int) $queue->akun_id === (int) auth()->user()->akun_id && $queue->tanggal_daftar->isSameDay($date))
                         : null;
                 @endphp
                 <div class="schedule-row"><div><strong>{{ ucfirst(strtolower($schedule->hari)) }} · {{ $schedule->sesi }}</strong><span>{{ $schedule->nama_dokter ?: 'Dokter belum diatur' }}@if($schedule->spesialisasi) · {{ $schedule->spesialisasi }}@endif</span><span>{{ substr($schedule->jam_buka, 0, 5) }}–{{ substr($schedule->jam_tutup, 0, 5) }} · Sisa {{ max($schedule->kapasitas - $used, 0) }}/{{ $schedule->kapasitas }}</span></div>

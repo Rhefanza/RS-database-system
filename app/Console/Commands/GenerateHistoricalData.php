@@ -29,6 +29,7 @@ class GenerateHistoricalData extends Command
     protected $signature = 'dummy:riwayat
         {--bulan=6 : Jumlah bulan riwayat ke belakang}
         {--seed=2026 : Seed acak agar hasil bisa diulang persis}
+        {--sampai= : Tanggal akhir riwayat (YYYY-MM-DD). Kosong = kemarin. Isi agar data sama di semua komputer}
         {--force : Jalankan tanpa konfirmasi}';
 
     protected $description = 'Bangun ulang jadwal dan antrean dummy historis yang bervariasi untuk data warehouse';
@@ -107,7 +108,28 @@ class GenerateHistoricalData extends Command
             return self::FAILURE;
         }
 
-        $akhir = CarbonImmutable::yesterday();
+        // Tanpa --sampai, riwayat berakhir kemarin sehingga hasilnya bergantung pada hari perintah dijalankan.
+        // Dengan --sampai, rentang tanggal tetap dan seed yang sama menghasilkan data yang identik di komputer mana pun.
+        $sampai = $this->option('sampai');
+        if ($sampai !== null) {
+            try {
+                $akhir = CarbonImmutable::createFromFormat('!Y-m-d', (string) $sampai);
+            } catch (\Throwable) {
+                $akhir = false;
+            }
+            if (! $akhir || $akhir->format('Y-m-d') !== $sampai) {
+                $this->error('Format --sampai harus YYYY-MM-DD, misalnya --sampai=2026-12-08.');
+
+                return self::FAILURE;
+            }
+            if ($akhir->greaterThanOrEqualTo(CarbonImmutable::today())) {
+                $this->error('--sampai harus sebelum hari ini, karena riwayat hanya berisi antrean berstatus akhir.');
+
+                return self::FAILURE;
+            }
+        } else {
+            $akhir = CarbonImmutable::yesterday();
+        }
         // Mulai di tanggal 1 supaya tidak ada bulan pertama yang hanya berisi beberapa hari.
         $awal = $akhir->startOfMonth()->subMonthsNoOverflow($bulan - 1);
 
@@ -352,7 +374,9 @@ class GenerateHistoricalData extends Command
                     $nomor++;
                     // Jitter dari hash, bukan dari generator acak bersama, supaya dengan seed yang sama
                     // jumlah, pasien, dan status antrean tetap persis seperti sebelumnya; hanya jamnya yang berubah.
-                    $jitter = (crc32("{$j['jadwal_id']}|{$tanggal->toDateString()}|{$nomor}") % 1000) / 1000;
+                    // Kuncinya memakai atribut jadwal, bukan jadwal_id: ID auto increment berbeda di setiap
+                    // komputer dan setiap kali dibangun ulang, sehingga jam ambil antrean ikut berbeda.
+                    $jitter = (crc32("{$j['puskesmas_id']}|{$j['nama_layanan']}|{$j['hari']}|{$j['jam_buka']}|{$tanggal->toDateString()}|{$nomor}") % 1000) / 1000;
                     $posisi = min(1.0, ($nomor - $jitter) / $perkiraanAntrean);
                     $waktu = $mulai->addMinutes((int) round($rentangMenit * $posisi ** 1.5));
                     $buffer[] = [

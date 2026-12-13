@@ -39,12 +39,12 @@ class ScheduleController extends Controller
         DB::transaction(function () use ($schedule, $data): void {
             $locked = Schedule::whereKey($schedule->getKey())->lockForUpdate()->firstOrFail();
             $activeMaximum = (int) ($locked->queues()
-                ->active()
+                ->usingQuota()
                 ->selectRaw('tanggal_daftar, COUNT(*) as total')
                 ->groupBy('tanggal_daftar')
                 ->pluck('total')
                 ->max() ?? 0);
-            abort_if((int) $data['kapasitas'] < $activeMaximum, 409, "Kapasitas tidak boleh lebih kecil dari {$activeMaximum} antrean aktif yang sudah terdaftar.");
+            abort_if((int) $data['kapasitas'] < $activeMaximum, 409, "Kapasitas tidak boleh lebih kecil dari {$activeMaximum} antrean yang sudah terdaftar pada satu tanggal.");
             if ($locked->queues()->active()->exists()) {
                 foreach (['layanan_id', 'hari', 'jam_buka', 'jam_tutup'] as $field) {
                     $current = in_array($field, ['jam_buka', 'jam_tutup']) ? substr($locked->$field, 0, 5) : (string) $locked->$field;
@@ -121,14 +121,14 @@ class ScheduleController extends Controller
             }
 
             $largestActiveQueue = (int) ($schedule->queues()
-                ->active()
+                ->usingQuota()
                 ->selectRaw('tanggal_daftar, COUNT(*) as total')
                 ->groupBy('tanggal_daftar')
                 ->pluck('total')
                 ->max() ?? 0);
 
             if ((int) $request->input('kapasitas') < $largestActiveQueue) {
-                $validator->errors()->add('kapasitas', "Kapasitas tidak boleh lebih kecil dari {$largestActiveQueue} antrean aktif yang sudah terdaftar.");
+                $validator->errors()->add('kapasitas', "Kapasitas tidak boleh lebih kecil dari {$largestActiveQueue} antrean yang sudah terdaftar pada satu tanggal.");
             }
         });
 

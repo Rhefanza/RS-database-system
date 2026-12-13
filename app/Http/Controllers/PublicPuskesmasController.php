@@ -72,7 +72,7 @@ class PublicPuskesmasController extends Controller
             'district',
             'schedules' => fn ($query) => $query->where('status', 'AKTIF')
                 ->whereHas('service', fn ($service) => $service->where('status', 'AKTIF'))
-                ->with(['service', 'queues' => fn ($queue) => $queue->active()->whereDate('tanggal_daftar', '>=', today())]),
+                ->with(['service', 'queues' => fn ($queue) => $queue->usingQuota()->whereDate('tanggal_daftar', '>=', today())]),
         ]);
         return view('puskesmas-show', compact('puskesmas'));
     }

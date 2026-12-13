@@ -89,7 +89,7 @@ class CitizenQueueController extends Controller
                 return ['status' => 'conflict', 'queue' => $conflict];
             }
 
-            $activeCount = $locked->queues()->active()->whereDate('tanggal_daftar', $date)->count();
+            $activeCount = $locked->queues()->usingQuota()->whereDate('tanggal_daftar', $date)->count();
             if ($activeCount >= $locked->kapasitas) {
                 return ['status' => 'full'];
             }
@@ -132,10 +132,12 @@ class CitizenQueueController extends Controller
         abort_unless((int) $queue->akun_id === (int) $request->user()->akun_id, 403);
         $deleted = Queue::whereKey($queue->getKey())
             ->where('akun_id', $request->user()->akun_id)
-            ->whereIn('status_antrean', ['WAITING', 'CANCELLED'])
+            // Hanya WAITING: antrean berstatus akhir (COMPLETED/CANCELLED) adalah riwayat yang dimuat ke
+            // data warehouse, sehingga menghapusnya akan mengubah angka pembatalan periode yang sudah lewat.
+            ->where('status_antrean', 'WAITING')
             ->delete();
         if (! $deleted) {
-            return back()->with('error', 'Hanya antrean menunggu atau dibatalkan yang dapat dihapus.');
+            return back()->with('error', 'Hanya antrean yang masih menunggu yang dapat dihapus.');
         }
 
         return back()->with('success', 'Data antrean berhasil dihapus.');

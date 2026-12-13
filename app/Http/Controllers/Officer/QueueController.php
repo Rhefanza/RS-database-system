@@ -57,7 +57,7 @@ class QueueController extends Controller
             if ($this->dayName(Carbon::parse($data['tanggal_daftar'])) !== $locked->hari) {
                 throw ValidationException::withMessages(['tanggal_daftar' => 'Jadwal telah berubah. Pilih kembali tanggal dan poli.']);
             }
-            $activeCount = $locked->queues()->active()->whereDate('tanggal_daftar', $data['tanggal_daftar'])->count();
+            $activeCount = $locked->queues()->usingQuota()->whereDate('tanggal_daftar', $data['tanggal_daftar'])->count();
             if ($activeCount >= $locked->kapasitas) {
                 throw ValidationException::withMessages(['jadwal_id' => 'Kapasitas antrean sudah penuh.']);
             }

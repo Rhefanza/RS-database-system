@@ -101,9 +101,36 @@ php artisan dummy:riwayat --bulan=6 --seed=2026
 php artisan dw:etl --full
 ```
 
-Seed yang sama selalu menghasilkan data yang sama. Mode `--full` juga membuang fakta dan dimensi yang sumbernya sudah dihapus, sehingga ETL ulang setelah generator tidak menghitung data lama dua kali.
+Tanpa `--sampai`, riwayat berakhir kemarin, sehingga hasilnya berbeda bila perintah dijalankan pada hari yang berbeda. Isi `--sampai` agar data identik di semua komputer. Mode `--full` juga membuang fakta dan dimensi yang sumbernya sudah dihapus, sehingga ETL ulang setelah generator tidak menghitung data lama dua kali.
 
 Perintah tersebut membuat database dan tabel bila belum ada, lalu memuat seluruh antrean. Tanpa `--full`, ETL hanya memuat antrean baru dan antrean yang berubah dalam dua hari terakhir. Scheduler menjalankan `dw:etl` sekali sehari pukul 00:05 WIB (aktif bila `php artisan schedule:work` berjalan). Pada jam tersebut seluruh antrean hari sebelumnya masih ada, karena aplikasi baru membersihkan antrean aktif 24 jam setelah jam tutup jadwal. Dashboard karena itu menampilkan data sampai hari kemarin; jalankan `php artisan dw:etl` secara manual bila perlu data terbaru, misalnya sebelum demo. Riwayat di data warehouse tetap tersimpan walaupun antrean sumbernya sudah terhapus.
+
+### Menyamakan data antaranggota tim
+
+Database tidak ikut tersimpan di GitHub, jadi setiap anggota membangun datanya sendiri. Angka di laporan hanya sama bila semua orang menjalankan langkah yang persis sama, dengan tanggal akhir yang tetap:
+
+```bash
+php artisan migrate:fresh --seed
+php artisan dummy:riwayat --bulan=6 --seed=2026 --sampai=2026-12-08 --force
+php artisan dw:etl --full
+```
+
+`migrate:fresh` **menghapus seluruh isi database aplikasi**, termasuk data uji manual. Sebelum angka untuk laporan diambil, jangan jalankan `queue:simulate`, `schedule:work`, atau uji manual: ketiganya menambah, mengubah, atau menghapus antrean sehingga angka bergeser lagi.
+
+Cocokkan hasilnya dengan angka acuan berikut:
+
+```sql
+SELECT COUNT(*) total, SUM(is_completed) selesai, SUM(is_cancelled) batal
+FROM puskesmasku_dw.fact_antrean;                       -- 297791 | 271115 | 26676
+
+SELECT MIN(tanggal), MAX(tanggal), COUNT(*)
+FROM puskesmasku_dw.dim_waktu;                          -- 2026-07-01 | 2026-12-08 | 138
+
+SELECT ROUND(100 * SUM(jumlah_terisi) / SUM(kapasitas), 1)
+FROM puskesmasku_dw.fact_utilisasi_jadwal_harian;       -- 42.7
+```
+
+Hasil ETL penuh yang diharapkan: `dim_jadwal` 958, `dim_pasien` 62409, `agg_antrean_harian` 32678, `fact_utilisasi_jadwal_harian` 21068, `fact_aktivitas_pasien_bulanan` 164182, `fact_cakupan_layanan` 1302. Bila angkanya berbeda, ulangi ketiga perintah di atas. Kalau tanggal akhir disepakati berubah, perbarui `--sampai` dan angka acuan ini bersama-sama.
 
 Grafik memakai GPT-Vis 1.3.2 (`@antv/gpt-vis`, lisensi MIT) yang disimpan lokal di `public/assets/vendor` sehingga dashboard tidak bergantung pada CDN.
 

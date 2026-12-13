@@ -21,9 +21,20 @@ class Queue extends Model
         return ['nomor_antrean' => 'integer', 'tanggal_daftar' => 'date'];
     }
 
+    /**
+     * Status yang memakai kuota harian jadwal. Kapasitas adalah kuota per jadwal per tanggal,
+     * jadi antrean yang sudah selesai tetap menghabiskan kuota; hanya pembatalan yang membebaskannya.
+     */
+    public const QUOTA_STATUSES = ['WAITING', 'CALLED', 'SERVING', 'COMPLETED'];
+
     public function scopeActive(Builder $query): Builder
     {
         return $query->whereIn('status_antrean', self::ACTIVE_STATUSES);
+    }
+
+    public function scopeUsingQuota(Builder $query): Builder
+    {
+        return $query->whereIn('status_antrean', self::QUOTA_STATUSES);
     }
 
     public function scopeExpired(Builder $query): Builder
