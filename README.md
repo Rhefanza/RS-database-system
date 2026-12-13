@@ -94,7 +94,7 @@ Data warehouse harus berada di server MySQL yang sama dengan database aplikasi. 
 php artisan dw:etl --full
 ```
 
-Untuk mengisi riwayat dummy beberapa bulan ke belakang yang bervariasi (beda per puskesmas, hari, layanan, dan kapasitas; ribuan pasien yang bergabung bertahap), jalankan generator lalu ETL penuh. Generator **menghapus seluruh isi tabel `jadwal` dan `antrean`** lalu membangunnya ulang, jadi jalankan setelah `db:seed` dan jangan di database produksi:
+Untuk mengisi riwayat dummy beberapa bulan ke belakang, jalankan generator lalu ETL penuh. Polanya dibuat menyerupai kunjungan puskesmas: jumlah antrean stabil dari minggu ke minggu, Senin paling padat dan Sabtu paling sepi, kunjungan Poli Umum dan laboratorium naik perlahan menjelang musim hujan (November–Desember), puskesmas tutup pada libur nasional (17 dan 25 Agustus 2026) dengan hari buka sesudahnya lebih padat, dan antrean tidak pernah melebihi kapasitas jadwal. Generator **menghapus seluruh isi tabel `antrean`**, dan tanpa `--pakai-jadwal` juga menghapus lalu membuat ulang tabel `jadwal`, jadi jangan jalankan di database produksi:
 
 ```bash
 php artisan dummy:riwayat --bulan=6 --seed=2026
@@ -105,13 +105,16 @@ Tanpa `--sampai`, riwayat berakhir kemarin, sehingga hasilnya berbeda bila perin
 
 Perintah tersebut membuat database dan tabel bila belum ada, lalu memuat seluruh antrean. Tanpa `--full`, ETL hanya memuat antrean baru dan antrean yang berubah dalam dua hari terakhir. Scheduler menjalankan `dw:etl` sekali sehari pukul 00:05 WIB (aktif bila `php artisan schedule:work` berjalan). Pada jam tersebut seluruh antrean hari sebelumnya masih ada, karena aplikasi baru membersihkan antrean aktif 24 jam setelah jam tutup jadwal. Dashboard karena itu menampilkan data sampai hari kemarin; jalankan `php artisan dw:etl` secara manual bila perlu data terbaru, misalnya sebelum demo. Riwayat di data warehouse tetap tersimpan walaupun antrean sumbernya sudah terhapus.
 
+Dengan `--pakai-jadwal`, jadwal yang sudah ada di database dipakai apa adanya: antrean hanya dibuat pada hari, jam, dan kapasitas jadwal aktif, dan jadwal yang dibuat di tengah rentang baru mendapat antrean sejak tanggal pembuatannya.
+
 ### Menyamakan data antaranggota tim
 
-Database tidak ikut tersimpan di GitHub, jadi setiap anggota membangun datanya sendiri. Angka di laporan hanya sama bila semua orang menjalankan langkah yang persis sama, dengan tanggal akhir yang tetap:
+Database tidak ikut tersimpan di GitHub, jadi setiap anggota membangun datanya sendiri. Jadwal acuan tim (1.004 jadwal) disimpan di `database/data/jadwal_dummy.json` dan dimuat oleh `JadwalDummySeeder`. Angka di laporan hanya sama bila semua orang menjalankan langkah yang persis sama, dengan tanggal akhir yang tetap:
 
 ```bash
 php artisan migrate:fresh --seed
-php artisan dummy:riwayat --bulan=6 --seed=2026 --sampai=2026-12-08 --force
+php artisan db:seed --class=JadwalDummySeeder
+php artisan dummy:riwayat --bulan=6 --seed=2026 --sampai=2026-12-12 --pakai-jadwal --force
 php artisan dw:etl --full
 ```
 
@@ -121,16 +124,16 @@ Cocokkan hasilnya dengan angka acuan berikut:
 
 ```sql
 SELECT COUNT(*) total, SUM(is_completed) selesai, SUM(is_cancelled) batal
-FROM puskesmasku_dw.fact_antrean;                       -- 297791 | 271115 | 26676
+FROM puskesmasku_dw.fact_antrean;                       -- 376380 | 342752 | 33628
 
 SELECT MIN(tanggal), MAX(tanggal), COUNT(*)
-FROM puskesmasku_dw.dim_waktu;                          -- 2026-07-01 | 2026-12-08 | 138
+FROM puskesmasku_dw.dim_waktu;                          -- 2026-07-01 | 2026-12-12 | 140
 
 SELECT ROUND(100 * SUM(jumlah_terisi) / SUM(kapasitas), 1)
-FROM puskesmasku_dw.fact_utilisasi_jadwal_harian;       -- 42.7
+FROM puskesmasku_dw.fact_utilisasi_jadwal_harian;       -- 53.3
 ```
 
-Hasil ETL penuh yang diharapkan: `dim_jadwal` 958, `dim_pasien` 62409, `agg_antrean_harian` 32678, `fact_utilisasi_jadwal_harian` 21068, `fact_aktivitas_pasien_bulanan` 164182, `fact_cakupan_layanan` 1302. Bila angkanya berbeda, ulangi ketiga perintah di atas. Kalau tanggal akhir disepakati berubah, perbarui `--sampai` dan angka acuan ini bersama-sama.
+Hasil ETL penuh yang diharapkan: `dim_jadwal` 1004, `dim_pasien` 62434, `agg_antrean_harian` 34967, `fact_utilisasi_jadwal_harian` 21390, `fact_aktivitas_pasien_bulanan` 205496, `fact_cakupan_layanan` 1302. Bila angkanya berbeda, ulangi keempat perintah di atas. Bila jadwal acuan sengaja diubah, ekspor ulang tabel `jadwal` ke file JSON tersebut lalu perbarui angka acuan ini. Kalau tanggal akhir disepakati berubah, perbarui `--sampai` dan angka acuan ini bersama-sama.
 
 Grafik memakai GPT-Vis 1.3.2 (`@antv/gpt-vis`, lisensi MIT) yang disimpan lokal di `public/assets/vendor` sehingga dashboard tidak bergantung pada CDN.
 

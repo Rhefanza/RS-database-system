@@ -51,8 +51,26 @@ class DataWarehouseEtl extends Command
             return self::FAILURE;
         }
 
+        // Perbarui statistik indeks. Tanpa ini MySQL menganggap waktu_key hanya punya satu nilai berbeda setelah
+        // pemuatan besar, lalu memilih rencana eksekusi yang memindai ratusan ribu baris per tanggal
+        // (query heatmap dengan filter bulan + kecamatan + layanan bisa memakan >15 detik).
+        try {
+            $dw->select('ANALYZE TABLE dim_waktu, dim_puskesmas, dim_layanan, dim_jadwal, dim_pasien, fact_antrean,
+                agg_antrean_harian, fact_utilisasi_jadwal_harian, fact_aktivitas_pasien_bulanan, fact_cakupan_layanan');
+        } catch (Throwable $exception) {
+            $this->warn('Statistik indeks gagal diperbarui: '.$exception->getMessage());
+        }
+
         // Data warehouse berubah: cache dashboard lama tidak dipakai lagi.
         WarehouseAnalytics::flushCache();
+        // Isi ulang cache tampilan awal dashboard admin agar pembukaan pertama setelah ETL tidak lambat.
+        try {
+            $analytics = new WarehouseAnalytics();
+            $analytics->meta();
+            $analytics->payload();
+        } catch (Throwable $exception) {
+            $this->warn('ETL berhasil, tetapi cache dashboard gagal diisi ulang: '.$exception->getMessage());
+        }
 
         $this->table(['Tabel', 'Jumlah baris'], collect($counts)->map(fn ($count, $table) => [$table, $count])->values());
         $this->info(sprintf('ETL %s selesai dalam %.2f detik.', $this->option('full') ? 'penuh' : 'inkremental', microtime(true) - $started));

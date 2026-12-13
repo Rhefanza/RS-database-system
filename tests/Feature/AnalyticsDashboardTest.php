@@ -213,6 +213,41 @@ class AnalyticsDashboardTest extends TestCase
         );
     }
 
+    public function test_month_filter_only_offers_months_with_data(): void
+    {
+        $this->useWarehouse();
+        $admin = $this->account(['role' => 'ADMIN']);
+
+        $this->actingAs($admin)->get(route('admin.analytics.index'))->assertOk()
+            ->assertSee('<option value="10" >Okt</option>', false)
+            ->assertDontSee('>Jan</option>', false)
+            ->assertDontSee('>Nov</option>', false);
+    }
+
+    public function test_weekly_trend_marks_incomplete_weeks_at_the_edges_of_the_data(): void
+    {
+        $this->useWarehouse();
+        $dw = DB::connection('dw');
+        // Data mulai Rabu 2026-07-01 dan berakhir Selasa 2026-10-06: minggu pertama dan terakhir tidak penuh.
+        for ($date = \Carbon\Carbon::parse('2026-07-01'); $date->lt('2026-10-05'); $date->addDay()) {
+            if ($date->isSunday()) {
+                continue;
+            }
+            $key = (int) $date->format('Ymd');
+            $dw->table('dim_waktu')->insert(['waktu_key' => $key, 'tanggal' => $date->toDateString(), 'bulan' => $date->month, 'tahun' => 2026]);
+            $dw->table('agg_antrean_harian')->insert(['waktu_key' => $key, 'puskesmas_key' => 1, 'layanan_key' => 1, 'jadwal_key' => 1,
+                'status_antrean' => 'COMPLETED', 'jumlah_antrean' => 1, 'jumlah_selesai' => 1, 'jumlah_batal' => 0, 'kapasitas_jadwal' => 10]);
+        }
+
+        $response = $this->actingAs($this->account(['role' => 'ADMIN']))->getJson(route('admin.analytics.data'))->assertOk()
+            ->assertJsonPath('trend.granularity', 'minggu')
+            ->assertJsonPath('trend.partial', ['Mg 29/06/26', 'Mg 05/10/26']);
+        $times = collect($response->json('trend.data'))->pluck('time')->unique()->values();
+        $this->assertSame('Mg 29/06/26 *', $times->first());
+        $this->assertSame('Mg 05/10/26 *', $times->last());
+        $this->assertContains('Mg 06/07/26', $times);
+    }
+
     public function test_results_are_cached_until_etl_flushes_the_cache(): void
     {
         $this->useWarehouse();

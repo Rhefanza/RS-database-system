@@ -141,7 +141,9 @@ class WarehouseAnalytics
                 : null,
             'options' => [
                 'tahun' => $this->dw->table('dim_waktu')->distinct()->orderByDesc('tahun')->pluck('tahun')->map(fn ($year) => (int) $year)->values(),
-                'bulan' => collect(self::MONTHS)->map(fn ($name, $number) => ['value' => $number, 'label' => $name])->values(),
+                // Hanya bulan yang memiliki data, supaya filter tidak menawarkan bulan yang pasti kosong.
+                'bulan' => $this->dw->table('dim_waktu')->distinct()->orderBy('bulan')->pluck('bulan')
+                    ->map(fn ($number) => ['value' => (int) $number, 'label' => self::MONTHS[(int) $number]])->values(),
                 'kecamatan' => $this->puskesmasId ? [] : $this->dw->table('dim_puskesmas')->whereNotNull('kecamatan')->distinct()->orderBy('kecamatan')->pluck('kecamatan'),
                 'layanan' => $this->dw->table('dim_layanan')->orderBy('nama_layanan')->get(['layanan_key', 'nama_layanan'])
                     ->map(fn ($row) => ['value' => (int) $row->layanan_key, 'label' => $row->nama_layanan]),
@@ -223,23 +225,49 @@ class WarehouseAnalytics
         // Agregasi periode dilakukan di PHP agar query tetap portabel; titik kosong diisi 0.
         $values = [];
         foreach ($rows as $row) {
-            $date = Carbon::parse($row->tanggal);
-            $label = match ($granularity) {
-                'bulan' => self::MONTHS[$date->month].' '.$date->year,
-                'minggu' => 'Mg '.$date->copy()->startOfWeek()->format('d/m/y'),
-                default => $date->format('d/m'),
-            };
+            $label = $this->trendLabel($granularity, Carbon::parse($row->tanggal));
             $values[$label][$row->kelompok] = ($values[$label][$row->kelompok] ?? 0) + (int) $row->total;
+        }
+
+        // Minggu atau bulan di tepi rentang data warehouse hanya berisi sebagian hari, sehingga nilainya tampak
+        // anjlok. Titik seperti itu diberi tanda * agar tidak dibaca sebagai penurunan permintaan.
+        $partial = [];
+        if ($granularity !== 'hari' && $rows) {
+            $range = $this->dw->selectOne('SELECT MIN(tanggal) AS awal, MAX(tanggal) AS akhir FROM dim_waktu');
+            $first = Carbon::parse($range->awal);
+            $last = Carbon::parse($range->akhir);
+            foreach ($rows as $row) {
+                $date = Carbon::parse($row->tanggal);
+                [$start, $end] = $granularity === 'bulan'
+                    ? [$date->copy()->startOfMonth(), $date->copy()->endOfMonth()->startOfDay()]
+                    : [$date->copy()->startOfWeek(), $date->copy()->startOfWeek()->addDays(5)];
+                if ($end->isSunday()) {
+                    $end->subDay(); // Minggu tidak ada jadwal layanan.
+                }
+                if ($start->lt($first) || $end->gt($last)) {
+                    $partial[$this->trendLabel($granularity, $date)] = true;
+                }
+            }
         }
 
         $data = [];
         foreach ($values as $label => $statuses) {
+            $time = isset($partial[$label]) ? $label.' *' : $label;
             foreach (self::STATUS_GROUPS as $status) {
-                $data[] = ['time' => $label, 'value' => $statuses[$status] ?? 0, 'group' => $status];
+                $data[] = ['time' => $time, 'value' => $statuses[$status] ?? 0, 'group' => $status];
             }
         }
 
-        return ['granularity' => $granularity, 'data' => $data];
+        return ['granularity' => $granularity, 'data' => $data, 'partial' => array_keys($partial)];
+    }
+
+    private function trendLabel(string $granularity, Carbon $date): string
+    {
+        return match ($granularity) {
+            'bulan' => self::MONTHS[$date->month].' '.$date->year,
+            'minggu' => 'Mg '.$date->copy()->startOfWeek()->format('d/m/y'),
+            default => $date->format('d/m'),
+        };
     }
 
     /** DRILL-DOWN: kecamatan → puskesmas di kecamatan terpilih. */

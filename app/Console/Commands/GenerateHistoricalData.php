@@ -16,11 +16,15 @@ use Illuminate\Support\Facades\DB;
  *
  *  - Jadwal: Poli Umum Senin–Sabtu, layanan lain 1–4 hari per minggu, dan tidak semua
  *    puskesmas punya semua layanan (agar F3 menunjukkan gap). Kapasitas 15–60.
- *  - Permintaan: faktor per puskesmas (sepi s.d. padat), per hari (Senin terpadat,
- *    Sabtu tersepi), per layanan, plus tren adopsi yang naik dari bulan ke bulan.
+ *  - Permintaan: stabil dari bulan ke bulan seperti kunjungan puskesmas pada umumnya, dengan
+ *    faktor per puskesmas (sepi s.d. padat), per hari (Senin terpadat, Sabtu tersepi), per layanan,
+ *    musim (kunjungan Poli Umum dan laboratorium naik perlahan saat musim hujan Nov–Jan),
+ *    libur nasional (puskesmas tutup, hari kerja berikutnya lebih padat), dan variasi harian kecil.
  *    Antrean yang terisi dibatasi kapasitas, sehingga jadwal padat benar-benar penuh.
- *  - Pasien: ribuan pasien yang bergabung bertahap (created_at tersebar), masing-masing
- *    punya puskesmas rumah, frekuensi kunjungan, dan kecenderungan membatalkan.
+ *  - Jadwal: dengan --pakai-jadwal, jadwal yang sudah ada di database dipakai apa adanya (hari, jam,
+ *    kapasitas, status) dan antrean hanya dibuat mulai tanggal jadwal itu dibuat.
+ *  - Pasien: sebagian besar sudah terdaftar sejak awal, sisanya bergabung bertahap (created_at tersebar),
+ *    masing-masing punya puskesmas rumah, frekuensi kunjungan, dan kecenderungan membatalkan.
  *
  * Hasilnya hanya berisi status akhir (COMPLETED / CANCELLED) untuk tanggal sebelum hari ini.
  */
@@ -30,6 +34,7 @@ class GenerateHistoricalData extends Command
         {--bulan=6 : Jumlah bulan riwayat ke belakang}
         {--seed=2026 : Seed acak agar hasil bisa diulang persis}
         {--sampai= : Tanggal akhir riwayat (YYYY-MM-DD). Kosong = kemarin. Isi agar data sama di semua komputer}
+        {--pakai-jadwal : Pakai jadwal yang sudah ada di database, tanpa menghapus dan membuat ulang jadwal}
         {--force : Jalankan tanpa konfirmasi}';
 
     protected $description = 'Bangun ulang jadwal dan antrean dummy historis yang bervariasi untuk data warehouse';
@@ -56,6 +61,29 @@ class GenerateHistoricalData extends Command
 
     private const JAM_SORE = ['14:30', '17:30'];
 
+    /**
+     * Libur nasional (SKB 3 Menteri tentang Hari Libur Nasional dan Cuti Bersama 2026). Pelayanan rawat jalan
+     * puskesmas tutup, sehingga tidak ada antrean; hari buka berikutnya lebih padat karena pasien yang tertunda.
+     */
+    private const LIBUR = [
+        '2026-01-01' => 'Tahun Baru Masehi',
+        '2026-08-17' => 'Hari Kemerdekaan RI',
+        '2026-08-25' => 'Maulid Nabi Muhammad SAW',
+        '2026-12-25' => 'Hari Raya Natal',
+    ];
+
+    /** Lonjakan permintaan pada hari buka pertama sesudah libur. */
+    private const FAKTOR_SESUDAH_LIBUR = 1.15;
+
+    /**
+     * Indeks musiman bulanan (nilai di pertengahan bulan, diinterpolasi per hari agar tidak ada lompatan
+     * antarbulan): kunjungan naik pada musim hujan (ISPA, diare, demam berdarah) dan turun pada kemarau.
+     */
+    private const INDEKS_MUSIM = [
+        1 => 1.11, 2 => 1.10, 3 => 1.06, 4 => 1.02, 5 => 0.98, 6 => 0.96,
+        7 => 0.95, 8 => 0.95, 9 => 0.97, 10 => 1.01, 11 => 1.06, 12 => 1.10,
+    ];
+
     /** Permintaan sesi sore relatif terhadap kuotanya: lebih sepi daripada pagi. */
     private const FAKTOR_SORE = 0.60;
 
@@ -68,15 +96,16 @@ class GenerateHistoricalData extends Command
      * - hari     : rentang hari buka per minggu (layanan inti setiap hari kerja; imunisasi & gizi hanya hari tertentu);
      * - kapasitas: kuota untuk sesi pagi penuh (7 jam), dibagi proporsional untuk Jumat dan Sabtu;
      * - sore     : [peluang puskesmas membuka sesi sore Senin–Jumat, rentang kuota sesi sore] atau null;
-     * - permintaan: faktor permintaan relatif terhadap kuota.
+     * - permintaan: faktor permintaan relatif terhadap kuota;
+     * - musim    : kepekaan terhadap indeks musiman (1 = penuh, 0 = tidak terpengaruh).
      */
     private const PROFIL_LAYANAN = [
-        'Poli Umum' => ['peluang' => 1.00, 'hari' => [6, 6], 'kapasitas' => [50, 80], 'sore' => [0.80, [15, 30]], 'permintaan' => 1.05],
-        'KIA' => ['peluang' => 1.00, 'hari' => [6, 6], 'kapasitas' => [25, 40], 'sore' => [0.30, [8, 15]], 'permintaan' => 0.85],
-        'Poli Gigi' => ['peluang' => 0.95, 'hari' => [5, 6], 'kapasitas' => [15, 25], 'sore' => null, 'permintaan' => 1.00],
-        'Imunisasi' => ['peluang' => 1.00, 'hari' => [1, 2], 'kapasitas' => [30, 50], 'sore' => null, 'permintaan' => 0.80],
-        'Laboratorium' => ['peluang' => 0.90, 'hari' => [5, 6], 'kapasitas' => [25, 40], 'sore' => null, 'permintaan' => 0.70],
-        'Poli Gizi' => ['peluang' => 0.90, 'hari' => [2, 3], 'kapasitas' => [10, 20], 'sore' => null, 'permintaan' => 0.55],
+        'Poli Umum' => ['peluang' => 1.00, 'hari' => [6, 6], 'kapasitas' => [50, 80], 'sore' => [0.80, [15, 30]], 'permintaan' => 1.05, 'musim' => 1.0],
+        'KIA' => ['peluang' => 1.00, 'hari' => [6, 6], 'kapasitas' => [25, 40], 'sore' => [0.30, [8, 15]], 'permintaan' => 0.85, 'musim' => 0.3],
+        'Poli Gigi' => ['peluang' => 0.95, 'hari' => [5, 6], 'kapasitas' => [15, 25], 'sore' => null, 'permintaan' => 1.00, 'musim' => 0.0],
+        'Imunisasi' => ['peluang' => 1.00, 'hari' => [1, 2], 'kapasitas' => [30, 50], 'sore' => null, 'permintaan' => 0.80, 'musim' => 0.0],
+        'Laboratorium' => ['peluang' => 0.90, 'hari' => [5, 6], 'kapasitas' => [25, 40], 'sore' => null, 'permintaan' => 0.70, 'musim' => 0.7],
+        'Poli Gizi' => ['peluang' => 0.90, 'hari' => [2, 3], 'kapasitas' => [10, 20], 'sore' => null, 'permintaan' => 0.55, 'musim' => 0.0],
     ];
 
 
@@ -133,20 +162,31 @@ class GenerateHistoricalData extends Command
         // Mulai di tanggal 1 supaya tidak ada bulan pertama yang hanya berisi beberapa hari.
         $awal = $akhir->startOfMonth()->subMonthsNoOverflow($bulan - 1);
 
-        $this->warn('Semua data di tabel antrean dan jadwal akan DIHAPUS lalu dibangun ulang.');
+        $this->warn($this->option('pakai-jadwal')
+            ? 'Semua data di tabel antrean akan DIHAPUS lalu dibangun ulang. Jadwal yang ada tetap dipakai.'
+            : 'Semua data di tabel antrean dan jadwal akan DIHAPUS lalu dibangun ulang.');
         $this->line(sprintf('  antrean saat ini: %d baris, jadwal saat ini: %d baris', DB::table('antrean')->count(), DB::table('jadwal')->count()));
         $this->line("  rentang riwayat baru: {$awal->toDateString()} s.d. {$akhir->toDateString()}");
         if (! $this->option('force') && ! $this->confirm('Lanjutkan?')) {
             return self::FAILURE;
         }
 
-        DB::transaction(function () use ($puskesmas, $layanan, $awal, $akhir) {
+        $pakaiJadwal = (bool) $this->option('pakai-jadwal');
+        if ($pakaiJadwal && ! DB::table('jadwal')->where('status', 'AKTIF')->exists()) {
+            $this->error('Tidak ada jadwal aktif di database. Jalankan tanpa --pakai-jadwal untuk membuat jadwal.');
+
+            return self::FAILURE;
+        }
+
+        DB::transaction(function () use ($puskesmas, $layanan, $awal, $akhir, $pakaiJadwal) {
             DB::table('antrean')->delete();
-            DB::table('jadwal')->delete();
+            if (! $pakaiJadwal) {
+                DB::table('jadwal')->delete();
+            }
             DB::table('akun')->where('role', 'MASYARAKAT')->where('nik', 'like', self::NIK_PREFIX.'%')->delete();
 
             $faktorPuskesmas = $this->buatFaktorPuskesmas($puskesmas);
-            $jadwal = $this->buatJadwal($puskesmas, $layanan, $awal);
+            $jadwal = $pakaiJadwal ? $this->muatJadwal($awal) : $this->buatJadwal($puskesmas, $layanan, $awal);
             $this->info(sprintf('Jadwal dibuat: %d (%d aktif)', count($jadwal), count(array_filter($jadwal, fn ($j) => $j['status'] === 'AKTIF'))));
 
             $pasien = $this->buatPasien($puskesmas, $jadwal, $faktorPuskesmas, $awal, $akhir);
@@ -227,10 +267,46 @@ class GenerateHistoricalData extends Command
                             'jadwal_id' => $id, 'puskesmas_id' => $p->puskesmas_id, 'nama_layanan' => $nama,
                             'hari' => $hari, 'kapasitas' => $kapasitas, 'status' => $status,
                             'jam_buka' => $jamBuka, 'jam_tutup' => $jamTutup, 'permintaan' => $permintaan,
+                            'musim' => $profil['musim'], 'mulai' => 0,
                         ];
                     }
                 }
             }
+        }
+
+        return $jadwal;
+    }
+
+    /**
+     * Jadwal yang sudah ada di database, diurutkan menurut atributnya (bukan ID) supaya urutan acak tetap sama.
+     * Jadwal yang dibuat di tengah rentang hanya mendapat antrean mulai tanggal pembuatannya.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function muatJadwal(CarbonImmutable $awal): array
+    {
+        $rows = DB::table('jadwal as j')
+            ->join('layanan as l', 'l.layanan_id', '=', 'j.layanan_id')
+            ->join('puskesmas as p', 'p.puskesmas_id', '=', 'j.puskesmas_id')
+            ->where('p.status', 'AKTIF')
+            ->orderBy('j.puskesmas_id')->orderBy('l.nama_layanan')
+            ->orderByRaw("FIELD(j.hari, 'SENIN', 'SELASA', 'RABU', 'KAMIS', 'JUMAT', 'SABTU', 'MINGGU')")
+            ->orderBy('j.jam_buka')->orderBy('j.jadwal_id')
+            ->get(['j.jadwal_id', 'j.puskesmas_id', 'l.nama_layanan', 'j.hari', 'j.kapasitas', 'j.status', 'j.jam_buka', 'j.jam_tutup', 'j.created_at']);
+
+        $jadwal = [];
+        foreach ($rows as $r) {
+            $profil = self::PROFIL_LAYANAN[$r->nama_layanan] ?? ['permintaan' => 0.80, 'musim' => 0.0];
+            $jamBuka = substr($r->jam_buka, 0, 5);
+            $dibuat = $r->created_at ? CarbonImmutable::parse($r->created_at)->startOfDay() : $awal;
+            $jadwal[$r->jadwal_id] = [
+                'jadwal_id' => (int) $r->jadwal_id, 'puskesmas_id' => (int) $r->puskesmas_id, 'nama_layanan' => $r->nama_layanan,
+                'hari' => $r->hari, 'kapasitas' => (int) $r->kapasitas, 'status' => $r->status,
+                'jam_buka' => $jamBuka, 'jam_tutup' => substr($r->jam_tutup, 0, 5),
+                'permintaan' => $profil['permintaan'] * ($jamBuka >= self::JAM_SORE[0] ? self::FAKTOR_SORE : 1.0),
+                'musim' => $profil['musim'],
+                'mulai' => max(0, (int) $awal->diffInDays($dibuat, false)),
+            ];
         }
 
         return $jadwal;
@@ -242,12 +318,15 @@ class GenerateHistoricalData extends Command
      */
     private function buatPasien($puskesmas, array $jadwal, array $faktorPuskesmas, CarbonImmutable $awal, CarbonImmutable $akhir): array
     {
-        // Perkiraan kunjungan per bulan per puskesmas (jadwal aktif × ~4,3 pekan × kapasitas × faktor).
+        // Perkiraan kunjungan per bulan per puskesmas (jadwal aktif × ~4,3 pekan × kapasitas × faktor),
+        // ditimbang dengan bagian rentang saat jadwal sudah berjalan.
         $perkiraan = array_fill_keys($puskesmas->pluck('puskesmas_id')->all(), 0.0);
+        $hariTotal = $awal->diffInDays($akhir) + 1;
         foreach ($jadwal as $j) {
-            if ($j['status'] === 'AKTIF') {
+            if ($j['status'] === 'AKTIF' && isset(self::FAKTOR_HARI[$j['hari']]) && isset($perkiraan[$j['puskesmas_id']])) {
                 $perkiraan[$j['puskesmas_id']] += 4.3 * $j['kapasitas'] * $faktorPuskesmas[$j['puskesmas_id']]
-                    * self::FAKTOR_HARI[$j['hari']] * $j['permintaan'] * 0.85;
+                    * self::FAKTOR_HARI[$j['hari']] * $j['permintaan'] * 0.85
+                    * max(0.0, 1 - $j['mulai'] / $hariTotal);
             }
         }
 
@@ -281,8 +360,8 @@ class GenerateHistoricalData extends Command
             $jumlah = max(20, (int) round($kunjunganBulanan / self::KUNJUNGAN_PER_PASIEN_BULAN));
             for ($i = 0; $i < $jumlah; $i++) {
                 $nomor++;
-                // 40% pasien sudah ada sejak awal, sisanya bergabung bertahap (adopsi aplikasi).
-                $hariGabung = $this->acak() < 0.40 ? 0 : mt_rand(0, $hariRentang - 1);
+                // 75% pasien sudah terdaftar sejak awal; sisanya pasien baru yang datang merata sepanjang rentang.
+                $hariGabung = $this->acak() < 0.75 ? 0 : mt_rand(0, $hariRentang - 1);
                 $tanggalGabung = $awal->addDays($hariGabung);
                 $nik = self::NIK_PREFIX.str_pad((string) $nomor, 9, '0', STR_PAD_LEFT);
                 $baris[] = [
@@ -332,26 +411,35 @@ class GenerateHistoricalData extends Command
         }
 
         $total = 0;
+        $sesudahLibur = false;
         $buffer = [];
         $hariRentang = $awal->diffInDays($akhir) + 1;
 
         for ($hariKe = 0; $hariKe < $hariRentang; $hariKe++) {
             $tanggal = $awal->addDays($hariKe);
             $hari = $namaHari[$tanggal->dayOfWeekIso];
-            if (! isset($jadwalPerHari[$hari])) {
+            if (isset(self::LIBUR[$tanggal->toDateString()])) {
+                $sesudahLibur = true;   // puskesmas tutup; pasien menunda ke hari buka berikutnya
+
                 continue;
             }
+            if (! isset($jadwalPerHari[$hari], self::FAKTOR_HARI[$hari])) {
+                continue;   // termasuk hari Minggu: puskesmas tidak membuka rawat jalan
+            }
 
-            // Tren adopsi: permintaan naik dari ~55% di awal rentang ke 100% di akhir.
-            $adopsi = 0.55 + 0.45 * ($hariKe / max(1, $hariRentang - 1));
-            // Hari libur/cuti acak: sesekali permintaan anjlok.
-            $hariSepi = $this->acak() < 0.03 ? 0.3 : 1.0;
+            $musim = $this->indeksMusim($tanggal);
+            // Variasi harian seluruh kota yang kecil (cuaca, kegiatan warga), bukan lonjakan acak.
+            $faktorHarian = $this->rentang(0.95, 1.05) * ($sesudahLibur ? self::FAKTOR_SESUDAH_LIBUR : 1.0);
+            $sesudahLibur = false;
             $sudahDatang = [];
 
             foreach ($jadwalPerHari[$hari] as $j) {
+                if ($hariKe < $j['mulai'] || ! isset($faktorPuskesmas[$j['puskesmas_id']])) {
+                    continue;   // jadwal belum dibuka pada tanggal ini
+                }
                 $harapan = $j['kapasitas'] * $faktorPuskesmas[$j['puskesmas_id']] * self::FAKTOR_HARI[$hari]
-                    * $j['permintaan'] * $adopsi * $hariSepi
-                    * $this->rentang(0.80, 1.20);
+                    * $j['permintaan'] * (1 + $j['musim'] * ($musim - 1)) * $faktorHarian
+                    * $this->rentang(0.90, 1.10);
                 $permintaan = $this->poisson($harapan);
 
                 $nomor = 0;
@@ -445,6 +533,17 @@ class GenerateHistoricalData extends Command
         $buffer = [];
 
         return $n;
+    }
+
+    /** Indeks musiman harian: interpolasi linear antara nilai pertengahan bulan. */
+    private function indeksMusim(CarbonImmutable $tanggal): float
+    {
+        $tengah = $tanggal->startOfMonth()->addDays(14);
+        $tetangga = $tanggal->lessThan($tengah) ? $tengah->subMonthNoOverflow() : $tengah->addMonthNoOverflow();
+        $tetangga = $tetangga->startOfMonth()->addDays(14);
+        $bobot = abs($tengah->diffInDays($tanggal)) / max(1, abs($tengah->diffInDays($tetangga)));
+
+        return self::INDEKS_MUSIM[$tengah->month] * (1 - $bobot) + self::INDEKS_MUSIM[$tetangga->month] * $bobot;
     }
 
     private function lamaJam(string $buka, string $tutup): float

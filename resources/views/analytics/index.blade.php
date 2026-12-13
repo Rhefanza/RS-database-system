@@ -62,6 +62,7 @@
             <section class="panel analytics-card analytics-wide">
                 <header><div><p class="eyebrow">Roll-up · <span data-trend-granularity>per hari</span></p><h2>Tren antrean per status</h2></div></header>
                 <div class="analytics-chart analytics-chart-tall" data-chart="trend"></div>
+                <p class="analytics-muted" data-trend-note hidden></p>
             </section>
 
             @unless ($isOfficer)
@@ -181,6 +182,10 @@
                 if (empty) return;
 
                 document.querySelector('[data-trend-granularity]').textContent = `per ${data.trend.granularity}`;
+                const trendNote = document.querySelector('[data-trend-note]');
+                const partial = data.trend.partial || [];
+                trendNote.hidden = partial.length === 0;
+                trendNote.textContent = partial.length ? `* ${data.trend.granularity === 'bulan' ? 'Bulan' : 'Minggu'} di tepi rentang data belum penuh, sehingga totalnya lebih kecil dan tidak menunjukkan penurunan permintaan.` : '';
                 draw('trend', { type: 'line', data: data.trend.data, axisXTitle: { hari: 'Tanggal', minggu: 'Minggu (awal Senin)', bulan: 'Bulan' }[data.trend.granularity], axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } });
 
                 if (data.region) renderRegion(data.region);
