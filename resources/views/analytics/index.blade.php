@@ -11,7 +11,6 @@
 @endphp
 <div class="page-title">
     <div>
-        <p class="eyebrow">{{ $isOfficer ? 'Petugas / '.($meta['puskesmas'] ?? 'Puskesmas') : 'Admin / Dinas Kesehatan' }}</p>
         <h1>Dashboard analitik</h1>
     </div>
     @if ($coverage && $coverage['total'] > 0)
@@ -50,7 +49,7 @@
     <div data-analytics-body>
         <section class="analytics-kpis" aria-label="Ringkasan">
             <article class="analytics-kpi"><span>Total antrean</span><strong data-kpi="total">–</strong></article>
-            <article class="analytics-kpi"><span>Jumlah pasien</span><strong data-kpi="pasien">–</strong><small>1 orang dihitung sekali</small></article>
+            <article class="analytics-kpi"><span>Jumlah pasien</span><strong data-kpi="pasien">–</strong></article>
             <article class="analytics-kpi"><span>Selesai dilayani</span><strong data-kpi="persen_selesai">–</strong></article>
             <article class="analytics-kpi"><span>Dibatalkan</span><strong data-kpi="persen_batal">–</strong></article>
             <article class="analytics-kpi"><span>Kuota terisi</span><strong data-kpi="persen_utilisasi">–</strong><small data-kpi="kuota_detail"></small></article>
@@ -60,16 +59,15 @@
 
         <div data-analytics-charts>
             <section class="panel analytics-card analytics-wide">
-                <header><div><p class="eyebrow">Roll-up · <span data-trend-granularity>per hari</span></p><h2>Tren antrean per status</h2></div></header>
+                <header><div><p class="eyebrow">Rekap <span data-trend-granularity>per hari</span></p><h2>Tren antrean per status</h2></div></header>
                 <div class="analytics-chart analytics-chart-tall" data-chart="trend"></div>
-                <p class="analytics-muted" data-trend-note hidden></p>
             </section>
 
             @unless ($isOfficer)
                 <section class="panel analytics-card analytics-wide">
                     <header>
                         <div>
-                            <p class="eyebrow">Drill-down · <span data-region-level>kecamatan</span></p>
+                            <p class="eyebrow">Rincian per <span data-region-level>kecamatan</span></p>
                             <h2 data-region-title>Antrean per kecamatan</h2>
                             <p class="analytics-muted" data-region-hint>Klik batang kecamatan untuk melihat puskesmas di dalamnya.</p>
                         </div>
@@ -81,18 +79,18 @@
 
             <div class="analytics-grid">
                 <section class="panel analytics-card analytics-card-fill">
-                    <header><div><p class="eyebrow">Slice · layanan</p><h2>Antrean per layanan</h2><p class="analytics-muted">Bertumpuk menurut status akhir.</p></div></header>
+                    <header><div><p class="eyebrow">Grafik layanan</p><h2>Antrean per layanan</h2></div></header>
                     <div class="analytics-chart analytics-chart-fill" data-chart="services"></div>
                 </section>
                 <section class="panel analytics-card">
-                    <header><div><p class="eyebrow">Kapasitas</p><h2>Kuota terisi per layanan</h2><p class="analytics-muted">Panjang batang = seluruh kuota layanan itu. Bagian gelap = kuota yang terisi (tanpa yang dibatalkan), bagian terang = sisa kuota.</p></div></header>
+                    <header><div><p class="eyebrow">Kapasitas</p><h2>Kuota terisi per layanan</h2></div></header>
                     <ul class="bar-list" data-utilization aria-label="Kuota terisi per layanan"></ul>
                     <div class="bar-legend" aria-hidden="true"><span><i class="bar-swatch is-filled"></i>Terisi</span><span><i class="bar-swatch"></i>Sisa kuota</span></div>
                 </section>
             </div>
 
             <section class="panel analytics-card analytics-wide">
-                <header><div><p class="eyebrow">Pivot · hari × jam</p><h2>Jam paling padat setiap hari</h2><p class="analytics-muted">Rata-rata antrean yang diambil per jam pada hari itu. Makin gelap makin padat.</p></div></header>
+                <header><div><p class="eyebrow">Heatmap kepadatan</p><h2>Jam paling padat setiap hari</h2><p class="analytics-muted">Rata-rata antrean yang diambil per jam pada tiap harinya</p></div></header>
                 <div class="analytics-table-wrap" data-hourly></div>
             </section>
 
@@ -182,11 +180,7 @@
                 if (empty) return;
 
                 document.querySelector('[data-trend-granularity]').textContent = `per ${data.trend.granularity}`;
-                const trendNote = document.querySelector('[data-trend-note]');
-                const partial = data.trend.partial || [];
-                trendNote.hidden = partial.length === 0;
-                trendNote.textContent = partial.length ? `* ${data.trend.granularity === 'bulan' ? 'Bulan' : 'Minggu'} di tepi rentang data belum penuh, sehingga totalnya lebih kecil dan tidak menunjukkan penurunan permintaan.` : '';
-                draw('trend', { type: 'line', data: data.trend.data, axisXTitle: { hari: 'Tanggal', minggu: 'Minggu (awal Senin)', bulan: 'Bulan' }[data.trend.granularity], axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } });
+                draw('trend', { type: 'line', data: data.trend.data, axisXTitle: { hari: 'Tanggal', minggu: 'Minggu (diawali hari Senin)', bulan: 'Bulan' }[data.trend.granularity], axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } });
 
                 if (data.region) renderRegion(data.region);
 

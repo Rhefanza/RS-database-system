@@ -230,7 +230,7 @@ class WarehouseAnalytics
         }
 
         // Minggu atau bulan di tepi rentang data warehouse hanya berisi sebagian hari, sehingga nilainya tampak
-        // anjlok. Titik seperti itu diberi tanda * agar tidak dibaca sebagai penurunan permintaan.
+        // anjlok. Daftar titik seperti itu dikembalikan di "partial" (saat ini tidak ditampilkan).
         $partial = [];
         if ($granularity !== 'hari' && $rows) {
             $range = $this->dw->selectOne('SELECT MIN(tanggal) AS awal, MAX(tanggal) AS akhir FROM dim_waktu');
@@ -252,7 +252,7 @@ class WarehouseAnalytics
 
         $data = [];
         foreach ($values as $label => $statuses) {
-            $time = isset($partial[$label]) ? $label.' *' : $label;
+            $time = $label;
             foreach (self::STATUS_GROUPS as $status) {
                 $data[] = ['time' => $time, 'value' => $statuses[$status] ?? 0, 'group' => $status];
             }

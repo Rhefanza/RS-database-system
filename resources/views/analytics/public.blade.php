@@ -30,12 +30,11 @@
     <section class="dash-section" id="ringkasan" aria-labelledby="ringkasan-title">
         <header class="dash-section-head">
             <p class="eyebrow">Bagian 1</p><h2 id="ringkasan-title">Ringkasan</h2>
-            <p class="analytics-muted" data-window></p>
         </header>
         <div class="analytics-kpis analytics-kpis-3">
             <article class="analytics-kpi"><span>Tingkat keramaian</span><strong data-kpi="keramaian">–</strong><small data-kpi="utilisasi"></small></article>
-            <article class="analytics-kpi"><span>Hari paling sepi</span><strong data-kpi="hari_tersepi">–</strong><small>dari hari-hari yang buka</small></article>
-            <article class="analytics-kpi"><span>Slot layanan buka per minggu</span><strong data-kpi="jadwal">–</strong><small data-kpi="jadwal_detail"></small></article>
+            <article class="analytics-kpi"><span>Hari paling sepi</span><strong data-kpi="hari_tersepi">–</strong></article>
+            <article class="analytics-kpi"><span>Jadwal layanan tersedia per minggu</span><strong data-kpi="jadwal">–</strong></article>
         </div>
     </section>
 
@@ -85,7 +84,6 @@
             Sedang: '<span class="crowd-badge crowd-sedang"><span aria-hidden="true">■</span> Sedang</span>',
             Ramai: '<span class="crowd-badge crowd-ramai"><span aria-hidden="true">▲</span> Ramai</span>',
         };
-        const dateLabel = (value) => new Date(`${value}T00:00:00`).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
 
         window.renderDashboard = (data, { empty }) => {
             const D = window.Dashboard;
@@ -95,18 +93,12 @@
             const placeName = form.elements.puskesmas.value ? selected('puskesmas').textContent.trim() : 'seluruh Surabaya';
             const serviceName = form.elements.layanan.value ? selected('layanan').textContent.trim() : null;
 
-            document.querySelector('[data-window]').textContent =
-                `${placeName}${serviceName ? `, layanan ${serviceName}` : ''} · antrean ${dateLabel(data.window.awal)} – ${dateLabel(data.window.akhir)}`;
             // Tanpa jadwal sama sekali, keramaian tidak bermakna: tampilkan "–", bukan "Sepi 0%".
             const closed = data.kpi.jadwal_per_minggu === 0;
             D.setKpi('keramaian', closed ? '–' : data.kpi.keramaian);
             D.setKpi('utilisasi', closed ? 'tidak ada jadwal' : `${pct(data.kpi.utilisasi)} kuota terisi`);
             D.setKpi('hari_tersepi', data.kpi.hari_tersepi ?? '–');
             D.setKpi('jadwal', fmt(data.kpi.jadwal_per_minggu));
-            // Bukan total minggu tertentu: dihitung dari jadwal aktif yang berulang sama setiap minggu.
-            D.setKpi('jadwal_detail', data.schedule.mode === 'puskesmas'
-                ? 'layanan × hari buka, sama setiap minggu'
-                : `layanan × hari di ${fmt(data.schedule.total_puskesmas)} puskesmas, rata-rata ${(data.kpi.jadwal_per_minggu / Math.max(1, data.schedule.total_puskesmas)).toLocaleString('id-ID', { maximumFractionDigits: 1 })} per puskesmas`);
             document.querySelector('[data-empty-title]').textContent = closed && serviceName
                 ? `${serviceName} belum buka di ${placeName}`
                 : 'Belum ada antrean untuk pilihan ini';
@@ -150,7 +142,7 @@
             // Lima teratas diurutkan dari % kuota terisi terendah; tidak memakai label Sepi/Sedang/Ramai
             // karena peringkat ini relatif terhadap puskesmas lain, bukan ambang 30%/70%.
             document.querySelector('[data-alternatives-note]').textContent =
-                `Lima puskesmas dengan persentase kuota terisi paling rendah${serviceName ? ` untuk layanan ${serviceName}` : ''}${hasPlace ? `, selain ${placeName}` : ''}, diurutkan dari yang terendah.`;
+                `Lima puskesmas dengan persentase kuota terisi paling rendah${serviceName ? ` untuk layanan ${serviceName}` : ''}${hasPlace ? `, selain ${placeName}` : ''}.`;
             document.querySelector('[data-list="alternatives"]').innerHTML = data.alternatives.map((alt, index) => `
                 <li class="panel alt-card">
                     <div><span class="alt-rank">#${index + 1}</span><a href="${D.esc(alt.url)}">${D.esc(alt.nama)}</a><small>Kec. ${D.esc(alt.kecamatan)}</small></div>

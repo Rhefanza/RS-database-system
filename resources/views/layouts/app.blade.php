@@ -31,13 +31,13 @@
         <nav id="main-navigation" aria-label="Navigasi utama">
             @auth
                 @if (auth()->user()->role === 'ADMIN')
-                    <a href="{{ route('admin.master.index') }}" @if(request()->routeIs('admin.*') && ! request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Data master</a>
-                    <a href="{{ route('admin.analytics.index') }}" @if(request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Analitik</a>
+                    <a href="{{ route('admin.master.index') }}" @if(request()->routeIs('admin.*') && ! request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Manajemen Data</a>
+                    <a href="{{ route('admin.analytics.index') }}" @if(request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Dashboard</a>
                 @elseif ($role === 'PETUGAS')
                     <a href="{{ route('officer.queues.index') }}" @if(request()->routeIs('officer.queues.*')) class="is-current" aria-current="page" @endif>Kelola antrean</a>
                     <a href="{{ route('officer.schedules.index') }}" @if(request()->routeIs('officer.schedules.*')) class="is-current" aria-current="page" @endif>Jadwal layanan</a>
                     <a href="{{ route('officer.citizens.index') }}" @if(request()->routeIs('officer.citizens.*')) class="is-current" aria-current="page" @endif>Data masyarakat</a>
-                    <a href="{{ route('officer.analytics.index') }}" @if(request()->routeIs('officer.analytics.*')) class="is-current" aria-current="page" @endif>Analitik</a>
+                    <a href="{{ route('officer.analytics.index') }}" @if(request()->routeIs('officer.analytics.*')) class="is-current" aria-current="page" @endif>Dashboard</a>
                 @else
                     <a href="{{ route('home') }}">Beranda</a>
                     <a href="{{ route('home') }}#peta-surabaya">Puskesmas</a>

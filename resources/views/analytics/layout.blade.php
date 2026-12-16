@@ -20,7 +20,7 @@
 @endphp
 <div class="page-title">
     <div>
-        <p class="eyebrow">@hasSection('eyebrow')@yield('eyebrow')@else{{ $isOfficer ? 'Petugas / '.($meta['puskesmas'] ?? 'Puskesmas') : 'Admin / Dinas Kesehatan' }}@endif</p>
+        @hasSection('eyebrow')<p class="eyebrow">@yield('eyebrow')</p>@endif
         <h1>@hasSection('heading')@yield('heading')@else Dashboard analitik @endif</h1>
         <p>@yield('intro') @unless ($isPublic) Data dibaca dari data warehouse <code>{{ $dwName }}</code> yang diperbarui oleh proses ETL.@endunless</p>
     </div>
@@ -107,7 +107,7 @@
                 draw('trend', {
                     type: 'line',
                     data: trend.data.filter((row) => hasActive || row.group !== 'Aktif'),
-                    axisXTitle: { hari: 'Tanggal', minggu: 'Minggu (awal Senin)', bulan: 'Bulan' }[trend.granularity],
+                    axisXTitle: { hari: 'Tanggal', minggu: 'Minggu (diawali hari Senin)', bulan: 'Bulan' }[trend.granularity],
                     axisYTitle: 'Jumlah antrean',
                     style: { palette: hasActive ? [...SERIES, '#526667'] : SERIES, lineWidth: 2 },
                 });
