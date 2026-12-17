@@ -194,6 +194,10 @@ class GenerateHistoricalData extends Command
 
             $total = $this->buatAntrean($jadwal, $pasien, $faktorPuskesmas, $awal, $akhir);
             $this->info("Antrean dibuat: {$total}");
+
+            // Selesai/dibatalkan oleh petugas puskesmasnya. Lewat SQL, bukan generator acak,
+            // supaya jumlah dan status antrean tetap sama dengan angka acuan tim.
+            $this->info('Pencatat status diisi: '.\App\Models\Queue::fillMissingChangerWithOfficer());
         });
 
         $this->newLine();

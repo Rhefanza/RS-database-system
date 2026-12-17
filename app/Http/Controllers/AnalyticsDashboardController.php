@@ -39,6 +39,8 @@ class AnalyticsDashboardController extends Controller
             'dataUrl' => route($isOfficer ? 'officer.analytics.data' : 'admin.analytics.data'),
             // Drill-down terdalam (admin): detail satu puskesmas. "0" diganti ID puskesmas di JavaScript.
             'detailUrl' => $isOfficer ? null : route('admin.analytics.puskesmas', ['puskesmas' => 0]),
+            // Daftar pasien per layanan (klik batang "Antrean per layanan"). "0" diganti layanan_key di JavaScript.
+            'serviceUrl' => route($isOfficer ? 'officer.analytics.service' : 'admin.analytics.service', ['layanan' => 0]),
             'initialFilters' => $request->only(['tahun', 'bulan', 'kecamatan', 'layanan']),
         ]);
     }
@@ -58,6 +60,24 @@ class AnalyticsDashboardController extends Controller
             report($exception);
 
             return response()->json(['message' => 'Data warehouse belum dapat dibaca. Jalankan php artisan dw:etl --full.'], 503);
+        }
+    }
+
+    /** Daftar pasien (NIK, status, pengubah status) untuk satu layanan, proporsional terhadap status. */
+    public function service(Request $request, int $layanan): JsonResponse
+    {
+        $filters = $request->validate([
+            'tahun' => ['nullable', 'integer', 'between:2000,2100'],
+            'bulan' => ['nullable', 'integer', 'between:1,12'],
+            'kecamatan' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        try {
+            return response()->json($this->analytics($request, $filters + ['layanan' => $layanan])->serviceSample());
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'Data warehouse belum dapat dibaca.'], 503);
         }
     }
 

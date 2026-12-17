@@ -125,7 +125,8 @@ class SimulateQueues extends Command
 
         $previous = $queue->status_antrean;
         $next = ['WAITING' => 'CALLED', 'CALLED' => 'SERVING', 'SERVING' => 'COMPLETED'][$previous];
-        $queue->update(['status_antrean' => $next]);
+        // Simulator bertindak sebagai petugas puskesmas jadwal tersebut.
+        $queue->update(['status_antrean' => $next, 'diubah_oleh' => $queue->officerId()]);
 
         return "Antrean #{$queue->nomor_antrean} berubah {$previous} → {$next}.";
     }

@@ -447,3 +447,12 @@ input:focus,select:focus,textarea:focus{border-color:var(--dark-cyan);outline:3p
 .pk-table-title{margin:6px 0 0}.pk-table-note{margin:0;font-size:12px}
 .pk-table td{white-space:nowrap}.pk-table .status{font-size:11px}
 @media(max-width:900px){.pk-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.pk-peaks{grid-template-columns:1fr}}
+/* Antrean per layanan: batang bertumpuk yang bisa diklik + daftar pasien */
+.bar-track.is-stacked{display:flex}.bar-track.is-stacked .bar-fill{flex:none;border-radius:0}
+.bar-track.is-stacked .bar-fill:first-child{border-radius:4px 0 0 4px}.bar-track.is-stacked .bar-fill.is-cancel{background:#b42318;border-radius:0 4px 4px 0}
+.bar-row.is-clickable:hover .bar-fill.is-cancel,.bar-row.is-clickable:focus-visible .bar-fill.is-cancel{background:#8f1c13}
+.bar-swatch.is-cancel{background:#b42318}
+[data-chart-card="services"] .bar-list{gap:.55rem}
+.service-panel{transition:opacity .2s}.service-panel.is-loading{opacity:.55}
+.pk-table td.nik{font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.pk-role{display:block;font-size:11px;color:#526667}

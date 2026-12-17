@@ -387,32 +387,79 @@ class WarehouseAnalytics
         });
     }
 
-    /** Layanan × kelompok status (column bertumpuk). */
+    /** Layanan × status akhir (batang bertumpuk yang bisa diklik). Diurutkan dari total terbanyak. */
     private function services(string $from, array $bindings): array
     {
-        $group = self::STATUS_GROUP_SQL;
         $rows = $this->dw->select(
-            "SELECT l.nama_layanan, {$group} AS kelompok, SUM(f.jumlah_antrean) AS total
-             {$from} GROUP BY l.nama_layanan, {$group}",
+            "SELECT l.layanan_key, l.nama_layanan, SUM(f.jumlah_antrean) AS total,
+                    SUM(f.jumlah_selesai) AS selesai, SUM(f.jumlah_batal) AS batal
+             {$from} GROUP BY l.layanan_key, l.nama_layanan ORDER BY total DESC",
             $bindings
         );
 
-        $totals = [];
-        $values = [];
-        foreach ($rows as $row) {
-            $totals[$row->nama_layanan] = ($totals[$row->nama_layanan] ?? 0) + (int) $row->total;
-            $values[$row->nama_layanan][$row->kelompok] = (int) $row->total;
-        }
-        arsort($totals);
+        return array_map(fn ($row) => [
+            'key' => (int) $row->layanan_key,
+            'layanan' => $row->nama_layanan,
+            'total' => (int) $row->total,
+            'selesai' => (int) $row->selesai,
+            'batal' => (int) $row->batal,
+            'persen_batal' => $this->percent($row->batal, $row->total),
+        ], $rows);
+    }
 
-        $data = [];
-        foreach (array_keys($totals) as $service) {
-            foreach (self::STATUS_GROUPS as $status) {
-                $data[] = ['category' => $service, 'value' => $values[$service][$status] ?? 0, 'group' => $status];
-            }
-        }
+    /**
+     * Daftar pasien untuk satu layanan (filter "layanan" wajib terisi), dibatasi $limit baris dengan proporsi
+     * status yang sama seperti datanya: bila 20% antrean dibatalkan, 50 baris = 10 dibatalkan + 40 selesai.
+     * Tiap status diambil dari antrean terbaru. NIK dari dim_pasien, pengubah status dari dim_petugas.
+     */
+    public function serviceSample(int $limit = 50): array
+    {
+        return $this->remember('sample', function () use ($limit) {
+            [$where, $bindings] = $this->where();
+            $from = "FROM fact_antrean f
+                     JOIN dim_waktu w     ON w.waktu_key     = f.waktu_key
+                     JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key
+                     {$where}";
+            $count = $this->dw->selectOne(
+                "SELECT COUNT(*) AS total, COALESCE(SUM(f.is_completed), 0) AS selesai, COALESCE(SUM(f.is_cancelled), 0) AS batal {$from}",
+                $bindings
+            );
+            $total = (int) $count->total;
+            $takeBatal = $total > 0 ? min((int) $count->batal, (int) round($limit * $count->batal / $total)) : 0;
+            $takeSelesai = min((int) $count->selesai, $limit - $takeBatal);
 
-        return $data;
+            $pick = fn (string $flag, int $take) => $take <= 0 ? [] : $this->dw->select(
+                "SELECT w.tanggal, f.antrean_id, f.nomor_antrean, f.status_antrean, ps.nik, ps.nama_lengkap,
+                        p.nama_puskesmas, l.nama_layanan, pt.nama_lengkap AS pengubah, pt.peran AS peran_pengubah
+                 FROM fact_antrean f
+                 JOIN dim_waktu w        ON w.waktu_key     = f.waktu_key
+                 JOIN dim_puskesmas p    ON p.puskesmas_key = f.puskesmas_key
+                 JOIN dim_layanan l      ON l.layanan_key   = f.layanan_key
+                 LEFT JOIN dim_pasien ps ON ps.akun_id      = f.akun_id
+                 LEFT JOIN dim_petugas pt ON pt.petugas_key = f.petugas_key
+                 {$where} AND f.{$flag} = 1
+                 ORDER BY f.waktu_key DESC, f.antrean_id DESC LIMIT {$take}",
+                $bindings
+            );
+            $rows = collect([...$pick('is_cancelled', $takeBatal), ...$pick('is_completed', $takeSelesai)])
+                ->sortBy([['tanggal', 'desc'], ['antrean_id', 'desc']])->values();
+
+            return [
+                'jumlah' => ['total' => $total, 'selesai' => (int) $count->selesai, 'batal' => (int) $count->batal,
+                    'persen_batal' => $this->percent($count->batal, $total)],
+                'ditampilkan' => ['selesai' => $takeSelesai, 'batal' => $takeBatal],
+                'baris' => $rows->map(fn ($row) => [
+                    'tanggal' => $row->tanggal,
+                    'nik' => $row->nik,
+                    'nama' => $row->nama_lengkap,
+                    'puskesmas' => $row->nama_puskesmas,
+                    'nomor' => $row->nomor_antrean,
+                    'status' => $row->status_antrean === 'COMPLETED' ? 'Selesai' : 'Dibatalkan',
+                    'oleh' => $row->pengubah,
+                    'peran_oleh' => $row->peran_pengubah === 'ADMIN' ? 'Admin' : ($row->peran_pengubah ? 'Petugas' : null),
+                ])->all(),
+            ];
+        });
     }
 
     /** Kuota terisi vs sisa kuota per layanan (satu skala: jumlah kuota). */

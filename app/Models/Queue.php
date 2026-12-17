@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\DB;
 
 class Queue extends Model
 {
@@ -14,7 +15,7 @@ class Queue extends Model
 
     protected $primaryKey = 'antrean_id';
 
-    protected $fillable = ['akun_id', 'jadwal_id', 'nomor_antrean', 'tanggal_daftar', 'status_antrean'];
+    protected $fillable = ['akun_id', 'jadwal_id', 'nomor_antrean', 'tanggal_daftar', 'status_antrean', 'diubah_oleh'];
 
     protected function casts(): array
     {
@@ -48,6 +49,36 @@ class Queue extends Model
                     ->whereHas('schedule', fn (Builder $schedule) => $schedule
                         ->where('jam_tutup', '<=', $cutoff->format('H:i:s'))));
         });
+    }
+
+    /** Akun yang terakhir mengubah status antrean (petugas/admin). */
+    public function changer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'diubah_oleh', 'akun_id');
+    }
+
+    /**
+     * Antrean berstatus akhir tanpa pencatat diisi petugas puskesmasnya (akun PETUGAS dengan ID terkecil).
+     * Dipakai untuk data lama dan data dummy historis; antrean baru dicatat saat statusnya diubah.
+     */
+    public static function fillMissingChangerWithOfficer(): int
+    {
+        return DB::update(
+            "UPDATE antrean SET diubah_oleh = (
+                SELECT MIN(ak.akun_id) FROM akun ak
+                JOIN jadwal j ON j.puskesmas_id = ak.puskesmas_id
+                WHERE j.jadwal_id = antrean.jadwal_id AND ak.role = 'PETUGAS'
+             )
+             WHERE diubah_oleh IS NULL AND status_antrean IN ('COMPLETED', 'CANCELLED')"
+        );
+    }
+
+    /** ID akun petugas puskesmas tempat jadwal antrean ini berada (untuk simulator). */
+    public function officerId(): ?int
+    {
+        $id = User::query()->where('role', 'PETUGAS')->where('puskesmas_id', $this->schedule?->puskesmas_id)->min('akun_id');
+
+        return $id ? (int) $id : null;
     }
 
     public static function overlappingActiveFor(int $accountId, Schedule $schedule, string $date): ?self

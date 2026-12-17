@@ -81,8 +81,9 @@
 
             <div class="analytics-grid">
                 <section class="panel analytics-card analytics-card-fill" data-chart-card="services">
-                    <header><div><p class="eyebrow">Grafik layanan</p><h2>Antrean per layanan</h2></div></header>
-                    <div class="analytics-chart analytics-chart-fill" data-chart="services"></div>
+                    <header><div><p class="eyebrow">Grafik layanan</p><h2>Antrean per layanan</h2><p class="analytics-muted">Klik layanan untuk melihat daftar pasiennya.</p></div></header>
+                    <ol class="bar-list" data-services aria-label="Jumlah antrean per layanan"></ol>
+                    <div class="bar-legend" aria-hidden="true"><span><i class="bar-swatch is-filled"></i>Selesai</span><span><i class="bar-swatch is-cancel"></i>Dibatalkan</span></div>
                 </section>
                 <section class="panel analytics-card" data-chart-card="utilization">
                     <header><div><p class="eyebrow">Kapasitas</p><h2>Kuota terisi per layanan</h2></div></header>
@@ -90,6 +91,19 @@
                     <div class="bar-legend" aria-hidden="true"><span><i class="bar-swatch is-filled"></i>Terisi</span><span><i class="bar-swatch"></i>Sisa kuota</span></div>
                 </section>
             </div>
+
+            {{-- Muncul saat batang "Antrean per layanan" diklik. --}}
+            <section class="panel analytics-card analytics-wide service-panel" data-service-panel hidden aria-live="polite">
+                <header>
+                    <div>
+                        <p class="eyebrow">Daftar pasien</p>
+                        <h2 data-service-title>Pasien layanan</h2>
+                        <p class="analytics-muted" data-service-note></p>
+                    </div>
+                    <button class="button ghost" type="button" data-service-close>Tutup</button>
+                </header>
+                <div data-service-body></div>
+            </section>
 
             <section class="panel analytics-card analytics-wide" data-chart-card="hourly">
                 <header><div><p class="eyebrow">Heatmap kepadatan</p><h2>Jam paling padat setiap hari</h2><p class="analytics-muted">Rata-rata antrean yang diambil per jam pada tiap harinya</p></div></header>
@@ -200,7 +214,7 @@
                     region: { fields: ['tahun', 'bulan', 'layanan'], render: (data, ctx) => { if (data.region) renderRegion(data.region, ctx.filters); } },
                     services: {
                         fields: allFields,
-                        render: (data) => draw('services', { type: 'column', data: data.services, stack: true, label: false, axisXTitle: 'Layanan', axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } }),
+                        render: (data, ctx) => renderServices(data.services, ctx.filters),
                     },
                     utilization: { fields: allFields, render: (data) => renderUtilization(data.utilization) },
                     hourly: { fields: allFields, render: (data) => renderHourly(data.hourly) },
@@ -247,6 +261,73 @@
             // Detail satu puskesmas: profil, KPI, puncak kepadatan, dan 15 antrean terakhir (fact_antrean).
             const detailBox = document.querySelector('[data-region-detail]');
             const detailUrl = @json($detailUrl ?? null);
+
+            // Antrean per layanan: batang bertumpuk (selesai + dibatalkan) yang bisa diklik.
+            const serviceUrl = @json($serviceUrl);
+            const servicePanel = document.querySelector('[data-service-panel]');
+            let serviceToken = 0;
+
+            function renderServices(rows, filters) {
+                const list = document.querySelector('[data-services]');
+                const max = Math.max(1, ...rows.map((row) => row.total));
+                list.innerHTML = rows.map((row) => `<li><button type="button" class="bar-row is-clickable" data-layanan="${row.key}" title="Lihat daftar pasien ${esc(row.layanan)}">
+                        <span class="bar-name">${esc(row.layanan)}<small class="bar-meta">dibatalkan ${pct(row.persen_batal)}</small></span>
+                        <span class="bar-track is-plain is-stacked" title="${fmt(row.selesai)} selesai, ${fmt(row.batal)} dibatalkan">
+                            <span class="bar-fill" style="width:${(row.selesai / max) * 100}%"></span><span class="bar-fill is-cancel" style="width:${(row.batal / max) * 100}%"></span>
+                        </span>
+                        <span class="bar-value">${fmt(row.total)}</span>
+                    </button></li>`).join('') || '<li class="analytics-muted">Tidak ada antrean untuk filter ini.</li>';
+                list.querySelectorAll('[data-layanan]').forEach((button) => button.addEventListener('click', () => {
+                    list.querySelectorAll('[data-layanan]').forEach((b) => b.classList.toggle('is-selected', b === button));
+                    loadServiceList(button.dataset.layanan, button.querySelector('.bar-name').firstChild.textContent, filters);
+                }));
+                servicePanel.hidden = true;
+            }
+
+            async function loadServiceList(key, name, filters) {
+                const token = ++serviceToken;
+                const params = new URLSearchParams(Object.entries(filters).filter(([field]) => field !== 'layanan'));
+                const body = servicePanel.querySelector('[data-service-body]');
+                servicePanel.hidden = false;
+                servicePanel.querySelector('[data-service-title]').textContent = `Pasien ${name}`;
+                servicePanel.querySelector('[data-service-note]').textContent = 'Memuat daftar pasien…';
+                servicePanel.classList.add('is-loading');
+                servicePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                try {
+                    const response = await fetch(`${serviceUrl.replace(/0$/, key)}?${params}`, { headers: { Accept: 'application/json' } });
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.message || 'Gagal memuat daftar pasien.');
+                    if (token === serviceToken) renderServiceList(data);
+                } catch (error) {
+                    if (token === serviceToken) {
+                        servicePanel.querySelector('[data-service-note]').textContent = '';
+                        body.innerHTML = `<p class="analytics-muted">${esc(error.message)}</p>`;
+                    }
+                } finally {
+                    if (token === serviceToken) servicePanel.classList.remove('is-loading');
+                }
+            }
+
+            function renderServiceList(data) {
+                const { jumlah, ditampilkan, baris } = data;
+                const shown = ditampilkan.selesai + ditampilkan.batal;
+                servicePanel.querySelector('[data-service-note]').textContent = jumlah.total
+                    ? `Dari ${fmt(jumlah.total)} antrean, ${pct(jumlah.persen_batal)} dibatalkan. Ditampilkan ${fmt(shown)} antrean terbaru dengan proporsi yang sama: ${fmt(ditampilkan.selesai)} selesai dan ${fmt(ditampilkan.batal)} dibatalkan.`
+                    : '';
+                servicePanel.querySelector('[data-service-body]').innerHTML = baris.length ? `<div class="analytics-table-wrap"><table class="analytics-table pk-table">
+                    <thead><tr><th scope="col">Tanggal</th><th scope="col">NIK</th><th scope="col">Nama pasien</th><th scope="col">Puskesmas</th><th scope="col" class="num">No.</th><th scope="col">Status</th><th scope="col">Diselesaikan/dibatalkan oleh</th></tr></thead>
+                    <tbody>${baris.map((row) => `<tr>
+                        <td>${fmtDate(row.tanggal)}</td><td class="nik">${esc(row.nik ?? '–')}</td><td>${esc(row.nama ?? '–')}</td><td>${esc(row.puskesmas)}</td>
+                        <td class="num">${esc(row.nomor ?? '–')}</td>
+                        <td><span class="status ${row.status === 'Selesai' ? 'completed' : 'cancelled'}">${esc(row.status)}</span></td>
+                        <td>${row.oleh ? `${esc(row.oleh)}<small class="pk-role">${esc(row.peran_oleh)}</small>` : '<span class="analytics-muted">Tidak tercatat</span>'}</td>
+                    </tr>`).join('')}</tbody></table></div>` : '<p class="analytics-muted">Belum ada antrean untuk filter ini.</p>';
+            }
+
+            servicePanel.querySelector('[data-service-close]').addEventListener('click', () => {
+                servicePanel.hidden = true;
+                document.querySelectorAll('[data-layanan].is-selected').forEach((b) => b.classList.remove('is-selected'));
+            });
             let detailToken = 0;
             const fmtDate = (value) => new Date(`${value}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
 

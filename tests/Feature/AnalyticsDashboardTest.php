@@ -243,8 +243,9 @@ class AnalyticsDashboardTest extends TestCase
             ->assertJsonPath('trend.granularity', 'minggu')
             ->assertJsonPath('trend.partial', ['Mg 29/06/26', 'Mg 05/10/26']);
         $times = collect($response->json('trend.data'))->pluck('time')->unique()->values();
-        $this->assertSame('Mg 29/06/26 *', $times->first());
-        $this->assertSame('Mg 05/10/26 *', $times->last());
+        // Minggu tidak penuh hanya dilaporkan di "partial"; labelnya tidak lagi diberi tanda bintang.
+        $this->assertSame('Mg 29/06/26', $times->first());
+        $this->assertSame('Mg 05/10/26', $times->last());
         $this->assertContains('Mg 06/07/26', $times);
     }
 
@@ -261,6 +262,51 @@ class AnalyticsDashboardTest extends TestCase
         // Setelah ETL mengosongkan cache, angka baru terbaca.
         \App\Support\WarehouseAnalytics::flushCache();
         $this->actingAs($admin)->getJson(route('admin.analytics.data'))->assertJsonPath('kpi.total', 8);
+    }
+
+    public function test_service_list_shows_nik_and_changer_in_status_proportion(): void
+    {
+        $this->useWarehouse();
+        $schema = Schema::connection('dw');
+        $schema->table('fact_antrean', fn (Blueprint $table) => $table->integer('nomor_antrean')->nullable());
+        $schema->table('fact_antrean', fn (Blueprint $table) => $table->integer('petugas_key')->nullable());
+        $schema->create('dim_pasien', function (Blueprint $table) {
+            $table->increments('pasien_key');
+            $table->unsignedInteger('akun_id');
+            $table->string('nik')->nullable();
+            $table->string('nama_lengkap');
+        });
+        $schema->create('dim_petugas', function (Blueprint $table) {
+            $table->increments('petugas_key');
+            $table->unsignedInteger('akun_id');
+            $table->string('nama_lengkap');
+            $table->string('peran');
+        });
+        $dw = DB::connection('dw');
+        $dw->table('dim_pasien')->insert([
+            ['akun_id' => 101, 'nik' => '3578000000000101', 'nama_lengkap' => 'Pasien Satu'],
+            ['akun_id' => 102, 'nik' => '3578000000000102', 'nama_lengkap' => 'Pasien Dua'],
+            ['akun_id' => 103, 'nik' => '3578000000000103', 'nama_lengkap' => 'Pasien Tiga'],
+        ]);
+        $dw->table('dim_petugas')->insert(['akun_id' => 900, 'nama_lengkap' => 'Petugas Uji', 'peran' => 'PETUGAS']);
+        $dw->table('fact_antrean')->update(['petugas_key' => 1]);
+
+        // 4 antrean (25% batal). Batas 4 baris → 1 dibatalkan + 3 selesai, sama dengan proporsi datanya.
+        $data = (new \App\Support\WarehouseAnalytics(['layanan' => 1]))->serviceSample(4);
+        $this->assertSame(['total' => 4, 'selesai' => 3, 'batal' => 1, 'persen_batal' => 25.0], $data['jumlah']);
+        $this->assertSame(['selesai' => 3, 'batal' => 1], $data['ditampilkan']);
+        $this->assertCount(4, $data['baris']);
+        $batal = collect($data['baris'])->firstWhere('status', 'Dibatalkan');
+        $this->assertSame('3578000000000102', $batal['nik']);
+        $this->assertSame('Petugas Uji', $batal['oleh']);
+        $this->assertSame('Petugas', $batal['peran_oleh']);
+
+        $admin = $this->account(['role' => 'ADMIN']);
+        $this->actingAs($admin)->getJson(route('admin.analytics.service', ['layanan' => 1]))
+            ->assertOk()->assertJsonPath('jumlah.total', 4)->assertJsonCount(4, 'baris');
+        // Petugas hanya melihat antrean puskesmasnya sendiri (3 dari 4 antrean).
+        $this->actingAs($this->officer())->getJson(route('officer.analytics.service', ['layanan' => 1]))
+            ->assertOk()->assertJsonPath('jumlah.total', 3);
     }
 
     private function account(array $attributes): User

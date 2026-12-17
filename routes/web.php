@@ -44,6 +44,7 @@ Route::middleware('auth')->group(function () {
     Route::prefix('pengelola')->middleware('role:PETUGAS')->group(function () {
         Route::get('/analitik', [AnalyticsDashboardController::class, 'index'])->name('officer.analytics.index');
         Route::get('/analitik/data', [AnalyticsDashboardController::class, 'data'])->name('officer.analytics.data');
+        Route::get('/analitik/layanan/{layanan}', [AnalyticsDashboardController::class, 'service'])->whereNumber('layanan')->name('officer.analytics.service');
         Route::get('/jadwal', [ScheduleController::class, 'index'])->name('officer.schedules.index');
         Route::post('/jadwal', [ScheduleController::class, 'store'])->name('officer.schedules.store');
         Route::put('/jadwal/{schedule}', [ScheduleController::class, 'update'])->name('officer.schedules.update');
@@ -62,6 +63,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/', [MasterDataController::class, 'index'])->name('admin.master.index');
         Route::get('/analitik', [AnalyticsDashboardController::class, 'index'])->name('admin.analytics.index');
         Route::get('/analitik/data', [AnalyticsDashboardController::class, 'data'])->name('admin.analytics.data');
+        Route::get('/analitik/layanan/{layanan}', [AnalyticsDashboardController::class, 'service'])->whereNumber('layanan')->name('admin.analytics.service');
         Route::get('/analitik/puskesmas/{puskesmas}', [AnalyticsDashboardController::class, 'puskesmas'])->whereNumber('puskesmas')->name('admin.analytics.puskesmas');
         Route::post('/kecamatan', [MasterDataController::class, 'storeDistrict'])->name('admin.districts.store');
         Route::put('/kecamatan/{district}', [MasterDataController::class, 'updateDistrict'])->name('admin.districts.update');
