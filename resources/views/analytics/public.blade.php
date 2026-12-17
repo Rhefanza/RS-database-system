@@ -42,7 +42,7 @@
 
     <div data-analytics-charts>
         {{-- 2. KAPAN SEBAIKNYA DATANG --}}
-        <section class="dash-section" id="hari" aria-labelledby="hari-title">
+        <section class="dash-section" id="hari" aria-labelledby="hari-title" data-chart-card="days">
             <header class="dash-section-head">
                 <p class="eyebrow">Bagian 2</p><h2 id="hari-title">Kapan sebaiknya datang</h2>
                 <p class="analytics-muted">Persentase kuota antrean yang terisi per hari. <em>Sepi</em> &lt; 30%, <em>Sedang</em> 30–70%, <em>Ramai</em> &gt; 70%.</p>
@@ -53,7 +53,7 @@
         </section>
 
         {{-- 3. JADWAL LAYANAN --}}
-        <section class="dash-section" id="jadwal" aria-labelledby="jadwal-title">
+        <section class="dash-section" id="jadwal" aria-labelledby="jadwal-title" data-chart-card="schedule">
             <header class="dash-section-head">
                 <p class="eyebrow">Bagian 3</p><h2 id="jadwal-title">Jadwal layanan per hari</h2>
                 <p class="analytics-muted" data-schedule-note></p>
@@ -66,7 +66,7 @@
     </div>
 
     {{-- 4. KERAMAIAN TERENDAH (peringkat, bukan ambang 30/70): tetap tampil saat pilihan kosong, karena saat itulah alternatif paling dibutuhkan. --}}
-    <section class="dash-section" id="alternatif" aria-labelledby="alternatif-title">
+    <section class="dash-section" id="alternatif" aria-labelledby="alternatif-title" data-chart-card="alternatives">
         <header class="dash-section-head">
             <p class="eyebrow">Bagian 4</p><h2 id="alternatif-title">Puskesmas dengan tingkat keramaian terendah</h2>
             <p class="analytics-muted" data-alternatives-note></p>
@@ -85,9 +85,9 @@
             Ramai: '<span class="crowd-badge crowd-ramai"><span aria-hidden="true">▲</span> Ramai</span>',
         };
 
-        window.renderDashboard = (data, { empty }) => {
+        window.renderDashboard = (data) => {
             const D = window.Dashboard;
-            const { fmt, pct, esc } = D;
+            const { fmt, pct } = D;
             const form = document.querySelector('[data-analytics-filter]');
             const selected = (name) => form.elements[name].selectedOptions[0];
             const placeName = form.elements.puskesmas.value ? selected('puskesmas').textContent.trim() : 'seluruh Surabaya';
@@ -105,19 +105,28 @@
             document.querySelector('[data-empty-text]').textContent = closed && serviceName
                 ? 'Lihat puskesmas lain yang membuka layanan ini di bagian “Puskesmas dengan tingkat keramaian terendah” di bawah.'
                 : 'Coba pilih puskesmas atau layanan lain.';
+        };
 
-            renderAlternatives(data, D, placeName, serviceName);
-            if (empty) return;
-
+        // Bagian 2–4 punya filter khusus masing-masing (assets/chart-filters.js); ctx.filters = filter yang berlaku untuk grafik itu.
+        window.dashboardSections = {
             // Bagian 2: satu bar per hari (satu warna), label keramaian dengan ikon + teks.
-            document.querySelector('[data-meters="days"]').innerHTML = data.days.map((day) => day.buka
-                ? `<li><div class="meter-head"><span class="meter-name">${esc(day.hari)}</span>${CROWD[day.keramaian]}<strong>${pct(day.utilisasi)}</strong></div>
-                       ${D.meter(day.utilisasi)}
-                       <small class="analytics-muted">rata-rata ${day.rata_antrean.toLocaleString('id-ID')} antrean per hari${form.elements.puskesmas.value ? '' : ' (total semua puskesmas)'}${day.jam_terpadat ? ` · paling padat jam ${esc(day.jam_terpadat)}` : ''}</small></li>`
-                : `<li class="day-closed"><div class="meter-head"><span class="meter-name">${esc(day.hari)}</span><span class="analytics-muted">Tidak ada jadwal</span></div></li>`
-            ).join('');
+            days: { fields: ['puskesmas', 'layanan'], render: (data, ctx) => {
+                const { esc, pct, meter } = window.Dashboard;
+                document.querySelector('[data-meters="days"]').innerHTML = data.days.map((day) => day.buka
+                    ? `<li><div class="meter-head"><span class="meter-name">${esc(day.hari)}</span>${CROWD[day.keramaian]}<strong>${pct(day.utilisasi)}</strong></div>
+                           ${meter(day.utilisasi)}
+                           <small class="analytics-muted">rata-rata ${day.rata_antrean.toLocaleString('id-ID')} antrean per hari${ctx.filters.puskesmas ? '' : ' (total semua puskesmas)'}${day.jam_terpadat ? ` · paling padat jam ${esc(day.jam_terpadat)}` : ''}</small></li>`
+                    : `<li class="day-closed"><div class="meter-head"><span class="meter-name">${esc(day.hari)}</span><span class="analytics-muted">Tidak ada jadwal</span></div></li>`
+                ).join('');
+            } },
+            schedule: { fields: ['puskesmas', 'layanan'], render: (data) => renderSchedule(data, window.Dashboard) },
+            // Tetap tampil saat pilihan kosong, karena saat itulah alternatif paling dibutuhkan.
+            alternatives: { fields: ['layanan'], showWhenEmpty: true, render: (data, ctx) => renderAlternatives(data, window.Dashboard, ctx) },
+        };
 
-            // Bagian 3
+        // Bagian 3
+        function renderSchedule(data, D) {
+            const { fmt } = D;
             const schedule = data.schedule;
             const byKey = Object.fromEntries(schedule.cells.map((c) => [`${c.service}|${c.day}`, c]));
             const single = schedule.mode === 'puskesmas';
@@ -134,11 +143,12 @@
             D.legend(document.querySelector('[data-legend="schedule"]'), single
                 ? ['< 25 kuota', '25–49', '50–74', '75–99', '≥ 100']
                 : ['< 20% puskesmas', '20–39%', '40–59%', '60–79%', '≥ 80%']);
+        }
 
-        };
-
-        function renderAlternatives(data, D, placeName, serviceName) {
-            const hasPlace = !!document.querySelector('[data-analytics-filter]').elements.puskesmas.value;
+        function renderAlternatives(data, D, ctx) {
+            const hasPlace = !!ctx.filters.puskesmas;
+            const placeName = ctx.text('puskesmas') ?? 'seluruh Surabaya';
+            const serviceName = ctx.text('layanan');
             // Lima teratas diurutkan dari % kuota terisi terendah; tidak memakai label Sepi/Sedang/Ramai
             // karena peringkat ini relatif terhadap puskesmas lain, bukan ambang 30%/70%.
             document.querySelector('[data-alternatives-note]').textContent =

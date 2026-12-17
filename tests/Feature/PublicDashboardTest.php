@@ -90,7 +90,7 @@ class PublicDashboardTest extends TestCase
             ->assertSee('Riwayat kunjungan')
             ->assertSee('05 Okt 2026')
             ->assertSee('12 Okt 2026')
-            ->assertSee('Sudah lewat')
+            ->assertDontSee('Keterangan')
             ->assertSee('dr. Riwayat')
             ->assertDontSee('19 Okt 2026');
         $this->actingAs($citizen)->get(route('my-queues.history', ['status' => 'CANCELLED']))

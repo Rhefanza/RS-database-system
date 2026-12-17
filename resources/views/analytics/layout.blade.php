@@ -10,6 +10,7 @@
 @section('title', 'Dashboard Analitik')
 @push('head')
     <script src="{{ asset('assets/vendor/gpt-vis.min.js') }}" defer></script>
+    <script src="{{ asset('assets/chart-filters.js') }}?v={{ filemtime(public_path('assets/chart-filters.js')) }}" defer></script>
 @endpush
 @section('content')
 @php
@@ -138,7 +139,8 @@
             const meter = (utilisasi) =>
                 `<div class="meter-track" role="presentation"><div class="meter-fill" style="width:${Math.min(100, utilisasi)}%"></div></div>`;
 
-            function start(render) {
+            // render: isi bagian yang selalu ikut filter atas (KPI). sections: grafik yang punya filter khusus.
+            function start(render, sections = {}) {
                 const form = document.querySelector('[data-analytics-filter]');
                 const statusLine = document.querySelector('[data-analytics-status]');
                 const body = document.querySelector('[data-analytics-body]');
@@ -147,6 +149,7 @@
                 const defaultStatus = statusLine.innerHTML;
                 const dataUrl = @json($dataUrl);
                 const currentFilters = () => Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ''));
+                const chartFilters = window.ChartFilters.create({ form, dataUrl, sections });
 
                 async function load() {
                     const params = new URLSearchParams(currentFilters());
@@ -161,6 +164,7 @@
                         emptyNotice.hidden = !empty;
                         chartsArea.hidden = empty;
                         render(payload, { empty });
+                        chartFilters.renderAll(payload, { globalEmpty: empty });
                         statusLine.innerHTML = defaultStatus;
                     } catch (error) {
                         statusLine.textContent = error.message;
@@ -173,6 +177,7 @@
                 form.addEventListener('submit', (event) => { event.preventDefault(); load(); });
                 form.querySelectorAll('select').forEach((select) => select.addEventListener('change', load));
                 document.querySelector('[data-analytics-reset]').addEventListener('click', () => {
+                    chartFilters.resetAll();
                     [...form.elements].forEach((el) => { if (el.tagName === 'SELECT') el.value = ''; });
                     load();
                 });
@@ -195,7 +200,7 @@
     </script>
     @stack('dashboard-script')
     <script>
-        document.addEventListener('DOMContentLoaded', () => window.Dashboard.start(window.renderDashboard));
+        document.addEventListener('DOMContentLoaded', () => window.Dashboard.start(window.renderDashboard, window.dashboardSections));
     </script>
 @endif
 @endsection

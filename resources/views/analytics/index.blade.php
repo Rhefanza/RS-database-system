@@ -2,6 +2,7 @@
 @section('title', 'Dashboard Analitik')
 @push('head')
     <script src="{{ asset('assets/vendor/gpt-vis.min.js') }}" defer></script>
+    <script src="{{ asset('assets/chart-filters.js') }}?v={{ filemtime(public_path('assets/chart-filters.js')) }}" defer></script>
 @endpush
 @section('content')
 @php
@@ -58,47 +59,48 @@
         <section class="panel analytics-notice" data-analytics-empty hidden><h2>Tidak ada data untuk filter ini</h2><p>Ubah tahun, bulan, atau dimensi yang dipilih.</p></section>
 
         <div data-analytics-charts>
-            <section class="panel analytics-card analytics-wide">
+            <section class="panel analytics-card analytics-wide" data-chart-card="trend">
                 <header><div><p class="eyebrow">Rekap <span data-trend-granularity>per hari</span></p><h2>Tren antrean per status</h2></div></header>
                 <div class="analytics-chart analytics-chart-tall" data-chart="trend"></div>
             </section>
 
             @unless ($isOfficer)
-                <section class="panel analytics-card analytics-wide">
+                <section class="panel analytics-card analytics-wide" data-chart-card="region">
                     <header>
                         <div>
-                            <p class="eyebrow">Rincian per <span data-region-level>kecamatan</span></p>
+                            <p class="eyebrow" data-region-level>Rincian per kecamatan</p>
                             <h2 data-region-title>Antrean per kecamatan</h2>
-                            <p class="analytics-muted" data-region-hint>Klik batang kecamatan untuk melihat puskesmas di dalamnya.</p>
+                            <p class="analytics-muted" data-region-hint>Klik batang kecamatan untuk melihat detail puskesmasnya.</p>
                         </div>
                         <button class="button ghost" type="button" data-region-up hidden>← Semua kecamatan</button>
                     </header>
                     <ol class="bar-list" data-region-bars aria-label="Jumlah antrean per wilayah"></ol>
+                    <div class="pk-detail" data-region-detail aria-live="polite" hidden></div>
                 </section>
             @endunless
 
             <div class="analytics-grid">
-                <section class="panel analytics-card analytics-card-fill">
+                <section class="panel analytics-card analytics-card-fill" data-chart-card="services">
                     <header><div><p class="eyebrow">Grafik layanan</p><h2>Antrean per layanan</h2></div></header>
                     <div class="analytics-chart analytics-chart-fill" data-chart="services"></div>
                 </section>
-                <section class="panel analytics-card">
+                <section class="panel analytics-card" data-chart-card="utilization">
                     <header><div><p class="eyebrow">Kapasitas</p><h2>Kuota terisi per layanan</h2></div></header>
                     <ul class="bar-list" data-utilization aria-label="Kuota terisi per layanan"></ul>
                     <div class="bar-legend" aria-hidden="true"><span><i class="bar-swatch is-filled"></i>Terisi</span><span><i class="bar-swatch"></i>Sisa kuota</span></div>
                 </section>
             </div>
 
-            <section class="panel analytics-card analytics-wide">
+            <section class="panel analytics-card analytics-wide" data-chart-card="hourly">
                 <header><div><p class="eyebrow">Heatmap kepadatan</p><h2>Jam paling padat setiap hari</h2><p class="analytics-muted">Rata-rata antrean yang diambil per jam pada tiap harinya</p></div></header>
                 <div class="analytics-table-wrap" data-hourly></div>
             </section>
 
-            <section class="panel analytics-card analytics-wide">
+            <section class="panel analytics-card analytics-wide" data-chart-card="rankHigh">
                 <header><div><p class="eyebrow">Peringkat</p><h2>{{ $isOfficer ? 'Jadwal' : 'Puskesmas' }} dengan kuota terisi tertinggi</h2></div></header>
                 <div class="analytics-table-wrap" data-ranking="high"></div>
             </section>
-            <section class="panel analytics-card analytics-wide">
+            <section class="panel analytics-card analytics-wide" data-chart-card="rankLow">
                 <header><div><p class="eyebrow">Peringkat</p><h2>{{ $isOfficer ? 'Jadwal' : 'Puskesmas' }} dengan kuota terisi terendah</h2></div></header>
                 <div class="analytics-table-wrap" data-ranking="low"></div>
             </section>
@@ -177,41 +179,124 @@
                 const empty = kpi.total === 0;
                 emptyNotice.hidden = !empty;
                 chartsArea.hidden = empty;
-                if (empty) return;
 
-                document.querySelector('[data-trend-granularity]').textContent = `per ${data.trend.granularity}`;
-                draw('trend', { type: 'line', data: data.trend.data, axisXTitle: { hari: 'Tanggal', minggu: 'Minggu (diawali hari Senin)', bulan: 'Bulan' }[data.trend.granularity], axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } });
-
-                if (data.region) renderRegion(data.region);
-
-                renderUtilization(data.utilization);
-                draw('services', { type: 'column', data: data.services, stack: true, label: false, axisXTitle: 'Layanan', axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } });
-                renderHourly(data.hourly);
-
-                renderRanking('high', data.ranking.highest);
-                renderRanking('low', data.ranking.lowest);
+                // KPI selalu ikut filter atas; tiap grafik boleh punya filter khusus (lihat chartFilters).
+                chartFilters.renderAll(data, { globalEmpty: empty });
             }
 
-            // Drill-down: setiap batang kecamatan adalah tombol, jadi bisa diklik langsung (juga lewat keyboard).
-            function renderRegion(region) {
-                const isDistrict = region.level === 'kecamatan';
-                document.querySelector('[data-region-level]').textContent = isDistrict ? 'kecamatan' : 'puskesmas';
-                document.querySelector('[data-region-title]').textContent = isDistrict ? 'Antrean per kecamatan' : `Puskesmas di ${region.kecamatan}`;
-                document.querySelector('[data-region-hint]').hidden = !isDistrict;
-                document.querySelector('[data-region-up]').hidden = isDistrict;
+            const allFields = ['tahun', 'bulan', 'kecamatan', 'layanan'];
+            const chartFilters = window.ChartFilters.create({
+                form,
+                dataUrl,
+                sections: {
+                    trend: {
+                        fields: allFields,
+                        render: (data) => {
+                            document.querySelector('[data-trend-granularity]').textContent = `per ${data.trend.granularity}`;
+                            draw('trend', { type: 'line', data: data.trend.data, axisXTitle: { hari: 'Tanggal', minggu: 'Minggu (diawali hari Senin)', bulan: 'Bulan' }[data.trend.granularity], axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } });
+                        },
+                    },
+                    // Kecamatan di grafik ini dipilih lewat klik batang (drill-down), jadi tidak ada di filter khususnya.
+                    region: { fields: ['tahun', 'bulan', 'layanan'], render: (data, ctx) => { if (data.region) renderRegion(data.region, ctx.filters); } },
+                    services: {
+                        fields: allFields,
+                        render: (data) => draw('services', { type: 'column', data: data.services, stack: true, label: false, axisXTitle: 'Layanan', axisYTitle: 'Jumlah antrean', style: { palette: palettes.status } }),
+                    },
+                    utilization: { fields: allFields, render: (data) => renderUtilization(data.utilization) },
+                    hourly: { fields: allFields, render: (data) => renderHourly(data.hourly) },
+                    rankHigh: { fields: allFields, render: (data) => renderRanking('high', data.ranking.highest) },
+                    rankLow: { fields: allFields, render: (data) => renderRanking('low', data.ranking.lowest) },
+                },
+            });
 
+            // Drill-down: kecamatan → puskesmas → detail puskesmas. Batang adalah tombol, jadi bisa diklik (juga lewat keyboard).
+            // Satu kecamatan di Surabaya umumnya hanya punya satu puskesmas, jadi detailnya langsung dibuka.
+            function renderRegion(region, filters) {
+                const isDistrict = region.level === 'kecamatan';
+                const single = !isDistrict && region.data.length === 1;
                 const list = document.querySelector('[data-region-bars]');
+                document.querySelector('[data-region-level]').textContent = isDistrict ? 'Rincian per kecamatan' : (single ? `Detail puskesmas · Kec. ${region.kecamatan}` : `Puskesmas di Kec. ${region.kecamatan}`);
+                document.querySelector('[data-region-title]').textContent = isDistrict ? 'Antrean per kecamatan' : (single ? region.data[0].category : `Puskesmas di ${region.kecamatan}`);
+                const hint = document.querySelector('[data-region-hint]');
+                hint.hidden = single;
+                hint.textContent = isDistrict ? 'Klik batang kecamatan untuk melihat detail puskesmasnya.' : 'Klik puskesmas untuk melihat detailnya.';
+                document.querySelector('[data-region-up]').hidden = isDistrict;
+                list.hidden = single;
+                detailBox.hidden = true;
+
                 const max = Math.max(1, ...region.data.map((row) => row.value));
                 list.innerHTML = region.data.map((row) => {
-                    const bar = `<span class="bar-name">${esc(row.category)}</span>
+                    const extra = isDistrict ? '' : `<small class="bar-meta">selesai ${pct(row.persen_selesai)} · batal ${pct(row.persen_batal)} · kuota terisi ${pct(row.persen_utilisasi)}</small>`;
+                    const bar = `<span class="bar-name">${esc(row.category)}${extra}</span>
                         <span class="bar-track is-plain"><span class="bar-fill" style="width:${(row.value / max) * 100}%"></span></span>
                         <span class="bar-value">${fmt(row.value)}</span>`;
                     return isDistrict
-                        ? `<li><button type="button" class="bar-row is-clickable" data-kecamatan="${esc(row.category)}" title="Lihat puskesmas di ${esc(row.category)}">${bar}</button></li>`
-                        : `<li><div class="bar-row">${bar}</div></li>`;
+                        ? `<li><button type="button" class="bar-row is-clickable" data-kecamatan="${esc(row.category)}" title="Lihat detail puskesmas di ${esc(row.category)}">${bar}</button></li>`
+                        : `<li><button type="button" class="bar-row is-clickable" data-puskesmas="${row.id}" title="Lihat detail ${esc(row.category)}">${bar}</button></li>`;
                 }).join('');
                 list.querySelectorAll('[data-kecamatan]').forEach((button) =>
                     button.addEventListener('click', () => setFilter('kecamatan', button.dataset.kecamatan)));
+                list.querySelectorAll('[data-puskesmas]').forEach((button) =>
+                    button.addEventListener('click', () => {
+                        list.querySelectorAll('[data-puskesmas]').forEach((b) => b.classList.toggle('is-selected', b === button));
+                        loadDetail(button.dataset.puskesmas, filters);
+                    }));
+                if (single) loadDetail(region.data[0].id, filters);
+            }
+
+            // Detail satu puskesmas: profil, KPI, puncak kepadatan, dan 15 antrean terakhir (fact_antrean).
+            const detailBox = document.querySelector('[data-region-detail]');
+            const detailUrl = @json($detailUrl ?? null);
+            let detailToken = 0;
+            const fmtDate = (value) => new Date(`${value}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+
+            async function loadDetail(id, filters) {
+                if (!detailBox || !detailUrl) return;
+                const token = ++detailToken;
+                const params = new URLSearchParams(Object.entries(filters).filter(([name]) => name !== 'kecamatan'));
+                detailBox.hidden = false;
+                detailBox.classList.add('is-loading');
+                if (!detailBox.innerHTML.trim()) detailBox.innerHTML = '<p class="analytics-muted">Memuat detail puskesmas…</p>';
+                try {
+                    const response = await fetch(`${detailUrl.replace(/0$/, id)}?${params}`, { headers: { Accept: 'application/json' } });
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.message || 'Gagal memuat detail puskesmas.');
+                    if (token === detailToken) renderDetail(data);
+                } catch (error) {
+                    if (token === detailToken) detailBox.innerHTML = `<p class="analytics-muted">${esc(error.message)}</p>`;
+                } finally {
+                    if (token === detailToken) detailBox.classList.remove('is-loading');
+                }
+            }
+
+            function renderDetail(data) {
+                const { puskesmas: pk, kpi, puncak, terakhir } = data;
+                const stat = (label, value, note = '') => `<div class="pk-stat"><span>${label}</span><strong>${value}</strong>${note ? `<small>${note}</small>` : ''}</div>`;
+                const peak = (label, value, note) => `<div class="pk-peak"><span>${label}</span><strong>${value ? esc(value) : '–'}</strong>${value && note ? `<small>${note}</small>` : ''}</div>`;
+                const rows = terakhir.map((row) => `<tr>
+                        <td>${fmtDate(row.tanggal)}</td><td>${esc(row.jam ?? '–')}</td><td class="num">${esc(row.nomor ?? '–')}</td>
+                        <td>${esc(row.layanan)}</td><td>${esc(row.jadwal)}</td><td>${esc(row.dokter)}</td>
+                        <td><span class="status ${row.status === 'Selesai' ? 'completed' : 'cancelled'}">${esc(row.status)}</span></td>
+                    </tr>`).join('');
+                detailBox.innerHTML = `
+                    ${pk.alamat ? `<p class="pk-address">${esc(pk.alamat)}</p>` : ''}
+                    <div class="pk-stats">
+                        ${stat('Total antrean', fmt(kpi.total))}
+                        ${stat('Jumlah pasien', fmt(kpi.pasien))}
+                        ${stat('Selesai dilayani', pct(kpi.persen_selesai))}
+                        ${stat('Dibatalkan', pct(kpi.persen_batal))}
+                        ${stat('Kuota terisi', pct(kpi.persen_utilisasi), `${fmt(kpi.terisi)} dari ${fmt(kpi.kapasitas)} kuota`)}
+                    </div>
+                    <div class="pk-peaks">
+                        ${peak('Hari terpadat', puncak.hari?.nama, puncak.hari && `rata-rata ${puncak.hari.rata.toLocaleString('id-ID')} antrean per hari`)}
+                        ${peak('Jam ambil antrean terpadat', puncak.jam?.label, puncak.jam && `${fmt(puncak.jam.jumlah)} antrean`)}
+                        ${peak('Layanan terbanyak', puncak.layanan?.nama, puncak.layanan && `${fmt(puncak.layanan.jumlah)} antrean`)}
+                    </div>
+                    <h3 class="pk-table-title">15 antrean terakhir</h3>
+                    <p class="analytics-muted pk-table-note">Diurutkan dari tanggal dan jam ambil terbaru, sesuai filter yang berlaku. Nama pasien tidak ditampilkan.</p>
+                    ${rows ? `<div class="analytics-table-wrap"><table class="analytics-table pk-table">
+                        <thead><tr><th scope="col">Tanggal</th><th scope="col">Jam ambil</th><th scope="col" class="num">No.</th><th scope="col">Layanan</th><th scope="col">Jadwal</th><th scope="col">Dokter</th><th scope="col">Status</th></tr></thead>
+                        <tbody>${rows}</tbody></table></div>` : '<p class="analytics-muted">Belum ada antrean untuk filter ini.</p>'}`;
             }
 
             function renderUtilization(rows) {
@@ -255,7 +340,7 @@
 
             form.addEventListener('submit', (event) => { event.preventDefault(); load(); });
             form.querySelectorAll('select').forEach((select) => select.addEventListener('change', load));
-            document.querySelector('[data-analytics-reset]').addEventListener('click', () => { form.reset(); [...form.elements].forEach((el) => { if (el.tagName === 'SELECT') el.value = ''; }); load(); });
+            document.querySelector('[data-analytics-reset]').addEventListener('click', () => { chartFilters.resetAll(); form.reset(); [...form.elements].forEach((el) => { if (el.tagName === 'SELECT') el.value = ''; }); load(); });
             document.querySelector('[data-region-up]')?.addEventListener('click', () => setFilter('kecamatan', ''));
 
             if (!window.GPTVis) {

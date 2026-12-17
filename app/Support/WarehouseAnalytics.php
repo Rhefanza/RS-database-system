@@ -80,25 +80,29 @@ class WarehouseAnalytics
     private function buildPayload(): array
     {
         [$where, $bindings] = $this->where();
-        // Alias "f" menunjuk tabel agregat; kolomnya sejalan dengan fact_antrean.
-        $from = "FROM agg_antrean_harian f
-                 JOIN dim_waktu w     ON w.waktu_key     = f.waktu_key
-                 JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key
-                 JOIN dim_layanan l   ON l.layanan_key   = f.layanan_key
-                 JOIN dim_jadwal j    ON j.jadwal_key    = f.jadwal_key
-                 {$where}";
-
+        $from = $this->aggFrom($where);
         $slotFrom = $this->slotFrom($where);
 
         return [
             'kpi' => $this->kpi($from, $bindings, $where),
             'trend' => $this->trend($from, $bindings),
-            'region' => $this->puskesmasId ? null : $this->region($from, $bindings),
+            'region' => $this->puskesmasId ? null : $this->region($from, $slotFrom, $bindings),
             'services' => $this->services($from, $bindings),
             'utilization' => $this->utilization($slotFrom, $bindings),
             'hourly' => $this->hourly($where, $bindings),
             'ranking' => $this->puskesmasId ? $this->scheduleRanking($slotFrom, $bindings) : $this->puskesmasRanking($slotFrom, $bindings),
         ];
+    }
+
+    /** agg_antrean_harian (alias "f", kolomnya sejalan dengan fact_antrean) beserta dimensinya. */
+    private function aggFrom(string $where): string
+    {
+        return "FROM agg_antrean_harian f
+                JOIN dim_waktu w     ON w.waktu_key     = f.waktu_key
+                JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key
+                JOIN dim_layanan l   ON l.layanan_key   = f.layanan_key
+                JOIN dim_jadwal j    ON j.jadwal_key    = f.jadwal_key
+                {$where}";
     }
 
     /**
@@ -270,17 +274,117 @@ class WarehouseAnalytics
         };
     }
 
-    /** DRILL-DOWN: kecamatan → puskesmas di kecamatan terpilih. */
-    private function region(string $from, array $bindings): array
+    /**
+     * DRILL-DOWN: kecamatan → puskesmas di kecamatan terpilih → detail satu puskesmas (puskesmasDetail()).
+     * Di tingkat puskesmas setiap baris membawa ID dan rasio selesai/batal/kuota agar daftarnya informatif.
+     */
+    private function region(string $from, string $slotFrom, array $bindings): array
     {
-        $level = empty($this->filters['kecamatan']) ? 'p.kecamatan' : 'p.nama_puskesmas';
-        $rows = $this->dw->select("SELECT {$level} AS nama, SUM(f.jumlah_antrean) AS total {$from} GROUP BY {$level} ORDER BY total DESC", $bindings);
+        if (empty($this->filters['kecamatan'])) {
+            $rows = $this->dw->select("SELECT p.kecamatan AS nama, SUM(f.jumlah_antrean) AS total {$from} GROUP BY p.kecamatan ORDER BY total DESC", $bindings);
+
+            return [
+                'level' => 'kecamatan',
+                'kecamatan' => null,
+                'data' => array_map(fn ($row) => ['category' => $row->nama, 'value' => (int) $row->total], $rows),
+            ];
+        }
+
+        $rows = $this->dw->select(
+            "SELECT p.puskesmas_id, p.nama_puskesmas AS nama, SUM(f.jumlah_antrean) AS total, SUM(f.jumlah_selesai) AS selesai, SUM(f.jumlah_batal) AS batal
+             {$from} GROUP BY p.puskesmas_id, p.nama_puskesmas ORDER BY total DESC",
+            $bindings
+        );
+        $slots = collect($this->dw->select(
+            "SELECT p.puskesmas_id, SUM(f.jumlah_terisi) AS terisi, SUM(f.kapasitas) AS kapasitas {$slotFrom} GROUP BY p.puskesmas_id",
+            $bindings
+        ))->keyBy('puskesmas_id');
 
         return [
-            'level' => empty($this->filters['kecamatan']) ? 'kecamatan' : 'puskesmas',
-            'kecamatan' => $this->filters['kecamatan'] ?? null,
-            'data' => array_map(fn ($row) => ['category' => $row->nama, 'value' => (int) $row->total], $rows),
+            'level' => 'puskesmas',
+            'kecamatan' => $this->filters['kecamatan'],
+            'data' => array_map(fn ($row) => [
+                'id' => (int) $row->puskesmas_id,
+                'category' => $row->nama,
+                'value' => (int) $row->total,
+                'persen_selesai' => $this->percent($row->selesai, $row->total),
+                'persen_batal' => $this->percent($row->batal, $row->total),
+                'persen_utilisasi' => $this->percent($slots[$row->puskesmas_id]->terisi ?? 0, $slots[$row->puskesmas_id]->kapasitas ?? 0),
+            ], $rows),
         ];
+    }
+
+    /**
+     * Detail satu puskesmas ($puskesmasId wajib diisi): profil, KPI, hari/jam/layanan terpadat, dan 15 antrean
+     * terakhir dari fact_antrean. Filter tahun, bulan, dan layanan tetap berlaku. Nama pasien tidak ditampilkan.
+     *
+     * @return array<string, mixed> kosong bila puskesmas tidak ada di dim_puskesmas
+     */
+    public function puskesmasDetail(): array
+    {
+        return $this->remember('detail', function () {
+            $profile = $this->dw->selectOne(
+                'SELECT puskesmas_id, nama_puskesmas, kecamatan, alamat, status FROM dim_puskesmas WHERE puskesmas_id = ? ORDER BY puskesmas_key DESC LIMIT 1',
+                [$this->puskesmasId]
+            );
+            if (! $profile) {
+                return [];
+            }
+
+            [$where, $bindings] = $this->where();
+            $from = $this->aggFrom($where);
+            $factFrom = "FROM fact_antrean f
+                         JOIN dim_waktu w     ON w.waktu_key     = f.waktu_key
+                         JOIN dim_puskesmas p ON p.puskesmas_key = f.puskesmas_key
+                         JOIN dim_layanan l   ON l.layanan_key   = f.layanan_key
+                         JOIN dim_jadwal j    ON j.jadwal_key    = f.jadwal_key
+                         LEFT JOIN dim_jam jm ON jm.jam_key      = f.jam_key
+                         {$where}";
+
+            // Hari terpadat = rata-rata antrean per tanggal, agar hari yang lebih sering muncul tidak menang otomatis.
+            $day = $this->dw->selectOne(
+                "SELECT w.nama_hari, SUM(f.jumlah_antrean) / COUNT(DISTINCT w.tanggal) AS rata {$from} GROUP BY w.nama_hari ORDER BY rata DESC LIMIT 1",
+                $bindings
+            );
+            $hour = $this->dw->selectOne(
+                "SELECT jm.label_jam, COUNT(*) AS jumlah {$factFrom} AND f.jam_key IS NOT NULL GROUP BY jm.jam_key, jm.label_jam ORDER BY jumlah DESC LIMIT 1",
+                $bindings
+            );
+            $service = $this->dw->selectOne(
+                "SELECT l.nama_layanan, SUM(f.jumlah_antrean) AS total {$from} GROUP BY l.nama_layanan ORDER BY total DESC LIMIT 1",
+                $bindings
+            );
+            $latest = $this->dw->select(
+                "SELECT f.antrean_id, w.tanggal, jm.label_jam, f.nomor_antrean, l.nama_layanan, j.hari, j.sesi, j.nama_dokter, f.status_antrean
+                 {$factFrom} ORDER BY w.tanggal DESC, f.jam_key DESC, f.antrean_id DESC LIMIT 15",
+                $bindings
+            );
+
+            return [
+                'puskesmas' => [
+                    'id' => (int) $profile->puskesmas_id,
+                    'nama' => $profile->nama_puskesmas,
+                    'kecamatan' => $profile->kecamatan,
+                    'alamat' => $profile->alamat,
+                ],
+                'kpi' => $this->kpi($from, $bindings, $where),
+                'puncak' => [
+                    'hari' => $day ? ['nama' => $day->nama_hari, 'rata' => round((float) $day->rata, 1)] : null,
+                    'jam' => $hour ? ['label' => $hour->label_jam, 'jumlah' => (int) $hour->jumlah] : null,
+                    'layanan' => $service ? ['nama' => $service->nama_layanan, 'jumlah' => (int) $service->total] : null,
+                ],
+                'terakhir' => array_map(fn ($row) => [
+                    'id' => (int) $row->antrean_id,
+                    'tanggal' => $row->tanggal,
+                    'jam' => $row->label_jam,
+                    'nomor' => $row->nomor_antrean,
+                    'layanan' => $row->nama_layanan,
+                    'jadwal' => ucfirst(strtolower((string) $row->hari)).' · '.ucfirst(strtolower((string) $row->sesi)),
+                    'dokter' => $row->nama_dokter ?: '-',
+                    'status' => $row->status_antrean === 'COMPLETED' ? 'Selesai' : 'Dibatalkan',
+                ], $latest),
+            ];
+        });
     }
 
     /** Layanan × kelompok status (column bertumpuk). */

@@ -3,7 +3,6 @@
 @section('content')
 @php
     $statusLabel = ['WAITING' => 'Menunggu', 'CALLED' => 'Dipanggil', 'SERVING' => 'Dilayani', 'COMPLETED' => 'Selesai', 'CANCELLED' => 'Dibatalkan'];
-    $today = today();
 @endphp
 <div class="page-title">
     <div>
@@ -39,14 +38,13 @@
     <div class="panel history-table-wrap">
         <table class="history-table">
             <thead>
-                <tr><th scope="col">Tanggal</th><th scope="col">Puskesmas</th><th scope="col">Layanan</th><th scope="col">Jam layanan</th><th scope="col">No.</th><th scope="col">Status</th><th scope="col">Keterangan</th></tr>
+                <tr><th scope="col">Tanggal</th><th scope="col">Puskesmas</th><th scope="col">Layanan</th><th scope="col">Jam layanan</th><th scope="col">No.</th><th scope="col">Status</th></tr>
             </thead>
             <tbody>
                 @foreach ($queues as $queue)
                     @php
                         $schedule = $queue->schedule;
                         $date = $queue->tanggal_daftar;
-                        $timing = $date->isSameDay($today) ? 'Hari ini' : ($date->lt($today) ? 'Sudah lewat' : 'Akan datang');
                     @endphp
                     <tr>
                         <td><strong>{{ $date->translatedFormat('d M Y') }}</strong><small>{{ $date->translatedFormat('l') }}</small></td>
@@ -54,9 +52,7 @@
                         <td>{{ $schedule?->service?->nama_layanan ?? '–' }}@if ($schedule?->nama_dokter)<small>{{ $schedule->nama_dokter }}</small>@endif</td>
                         <td>{{ $schedule ? substr($schedule->jam_buka, 0, 5).'–'.substr($schedule->jam_tutup, 0, 5) : '–' }}</td>
                         <td>{{ str_pad($queue->nomor_antrean, 3, '0', STR_PAD_LEFT) }}</td>
-                        <td><span class="status {{ strtolower($queue->status_antrean) }}">{{ $statusLabel[$queue->status_antrean] ?? $queue->status_antrean }}</span></td>
-                        <td>{{ $timing }}</td>
-                    </tr>
+                        <td><span class="status {{ strtolower($queue->status_antrean) }}">{{ $statusLabel[$queue->status_antrean] ?? $queue->status_antrean }}</span></td>                    </tr>
                 @endforeach
             </tbody>
         </table>
