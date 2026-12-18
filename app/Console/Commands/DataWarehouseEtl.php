@@ -13,7 +13,7 @@ use Throwable;
  *
  * Extract  : membaca kecamatan, puskesmas, layanan, jadwal, dan antrean dari database aplikasi.
  * Transform: menggabungkan kecamatan ke puskesmas, memecah tanggal, menentukan sesi, mengubah status menjadi flag.
- * Load     : upsert ke dim_waktu, dim_puskesmas, dim_layanan, dim_jadwal, dan fact_antrean,
+ * Load     : upsert ke dim_waktu, dim_puskesmas, dim_layanan, dim_jadwal, dim_petugas, dan fact_antrean,
  *            lalu bangun ulang agg_antrean_harian, dim_pasien, fact_utilisasi_jadwal_harian,
  *            fact_aktivitas_pasien_bulanan, dan fact_cakupan_layanan.
  *
@@ -51,8 +51,26 @@ class DataWarehouseEtl extends Command
             return self::FAILURE;
         }
 
+        // Perbarui statistik indeks. Tanpa ini MySQL menganggap waktu_key hanya punya satu nilai berbeda setelah
+        // pemuatan besar, lalu memilih rencana eksekusi yang memindai ratusan ribu baris per tanggal
+        // (query heatmap dengan filter bulan + kecamatan + layanan bisa memakan >15 detik).
+        try {
+            $dw->select('ANALYZE TABLE dim_waktu, dim_puskesmas, dim_layanan, dim_jadwal, dim_pasien, dim_petugas, fact_antrean,
+                agg_antrean_harian, fact_utilisasi_jadwal_harian, fact_aktivitas_pasien_bulanan, fact_cakupan_layanan');
+        } catch (Throwable $exception) {
+            $this->warn('Statistik indeks gagal diperbarui: '.$exception->getMessage());
+        }
+
         // Data warehouse berubah: cache dashboard lama tidak dipakai lagi.
         WarehouseAnalytics::flushCache();
+        // Isi ulang cache tampilan awal dashboard admin agar pembukaan pertama setelah ETL tidak lambat.
+        try {
+            $analytics = new WarehouseAnalytics();
+            $analytics->meta();
+            $analytics->payload();
+        } catch (Throwable $exception) {
+            $this->warn('ETL berhasil, tetapi cache dashboard gagal diisi ulang: '.$exception->getMessage());
+        }
 
         $this->table(['Tabel', 'Jumlah baris'], collect($counts)->map(fn ($count, $table) => [$table, $count])->values());
         $this->info(sprintf('ETL %s selesai dalam %.2f detik.', $this->option('full') ? 'penuh' : 'inkremental', microtime(true) - $started));
@@ -108,13 +126,36 @@ class DataWarehouseEtl extends Command
               nama_dokter    TEXT,
               spesialisasi   TEXT,
               kapasitas      INT,
+              status         VARCHAR(20),
+              tanggal_mulai  DATE,
               UNIQUE KEY uq_jadwal_id (jadwal_id)
+            )
+        SQL);
+        // Dimensi jam (0–23): memungkinkan analisis jam ambil antrean, misalnya "Senin paling padat jam 08.00".
+        $dw->statement(<<<'SQL'
+            CREATE TABLE IF NOT EXISTS dim_jam (
+              jam_key     TINYINT PRIMARY KEY,
+              label_jam   VARCHAR(15) NOT NULL,
+              bagian_hari VARCHAR(10) NOT NULL
+            )
+        SQL);
+        // Dimensi petugas: akun PETUGAS/ADMIN yang mengubah status antrean (menyelesaikan/membatalkan).
+        $dw->statement(<<<'SQL'
+            CREATE TABLE IF NOT EXISTS dim_petugas (
+              petugas_key   INT AUTO_INCREMENT PRIMARY KEY,
+              akun_id       INT UNSIGNED NOT NULL,
+              nama_lengkap  VARCHAR(255),
+              peran         VARCHAR(20),
+              puskesmas_key INT NULL,
+              UNIQUE KEY uq_petugas_akun (akun_id),
+              CONSTRAINT fk_petugas_puskesmas FOREIGN KEY (puskesmas_key) REFERENCES dim_puskesmas (puskesmas_key)
             )
         SQL);
         $dw->statement(<<<'SQL'
             CREATE TABLE IF NOT EXISTS fact_antrean (
               antrean_key      INT AUTO_INCREMENT PRIMARY KEY,
               waktu_key        INT NOT NULL,
+              jam_key          TINYINT NULL,
               puskesmas_key    INT NOT NULL,
               layanan_key      INT NOT NULL,
               jadwal_key       INT NOT NULL,
@@ -126,8 +167,11 @@ class DataWarehouseEtl extends Command
               is_completed     TINYINT,
               is_cancelled     TINYINT,
               kapasitas_jadwal INT,
+              petugas_key      INT NULL,
               UNIQUE (antrean_id),
+              FOREIGN KEY (petugas_key)   REFERENCES dim_petugas(petugas_key),
               FOREIGN KEY (waktu_key)     REFERENCES dim_waktu(waktu_key),
+              FOREIGN KEY (jam_key)       REFERENCES dim_jam(jam_key),
               FOREIGN KEY (puskesmas_key) REFERENCES dim_puskesmas(puskesmas_key),
               FOREIGN KEY (layanan_key)   REFERENCES dim_layanan(layanan_key),
               FOREIGN KEY (jadwal_key)    REFERENCES dim_jadwal(jadwal_key)
@@ -153,12 +197,14 @@ class DataWarehouseEtl extends Command
             )
         SQL);
 
-        // Dimensi pasien (SCD tipe 1), hanya akun MASYARAKAT. NIK, email, telepon, dan alamat tidak dibawa ke DW.
+        // Dimensi pasien (SCD tipe 1), hanya akun MASYARAKAT. NIK dibawa untuk daftar pasien per layanan di dashboard
+        // admin/petugas; email, telepon, dan alamat tidak dibawa ke DW.
         // Akun masyarakat tidak menyimpan domisili, jadi wilayah pasien = puskesmas yang paling sering dikunjungi.
         $dw->statement(<<<'SQL'
             CREATE TABLE IF NOT EXISTS dim_pasien (
               pasien_key          INT AUTO_INCREMENT PRIMARY KEY,
               akun_id             INT UNSIGNED NOT NULL,
+              nik                 VARCHAR(16),
               nama_lengkap        VARCHAR(255),
               status_akun         VARCHAR(20),
               tanggal_registrasi  DATE,
@@ -244,6 +290,18 @@ class DataWarehouseEtl extends Command
             )
         SQL);
 
+        // Data warehouse lama: tambahkan kolom baru tanpa membuat ulang tabel.
+        $this->addColumnIfMissing($dw, 'dim_jadwal', 'status', 'VARCHAR(20) NULL');
+        $this->addColumnIfMissing($dw, 'dim_jadwal', 'tanggal_mulai', 'DATE NULL');
+        if ($this->addColumnIfMissing($dw, 'fact_antrean', 'jam_key', 'TINYINT NULL AFTER waktu_key')) {
+            $dw->statement('ALTER TABLE fact_antrean ADD KEY idx_fact_jam (jam_key), ADD CONSTRAINT fk_fact_jam FOREIGN KEY (jam_key) REFERENCES dim_jam (jam_key)');
+        }
+
+        $this->addColumnIfMissing($dw, 'dim_pasien', 'nik', 'VARCHAR(16) NULL AFTER akun_id');
+        if ($this->addColumnIfMissing($dw, 'fact_antrean', 'petugas_key', 'INT NULL AFTER kapasitas_jadwal')) {
+            $dw->statement('ALTER TABLE fact_antrean ADD KEY idx_fact_petugas (petugas_key), ADD CONSTRAINT fk_fact_petugas FOREIGN KEY (petugas_key) REFERENCES dim_petugas (petugas_key)');
+        }
+
         // Tabel yang dibuat manual dari DDL laporan mungkin belum memiliki kunci unik ID asal.
         foreach (['dim_puskesmas' => 'puskesmas_id', 'dim_layanan' => 'layanan_id', 'dim_jadwal' => 'jadwal_id'] as $table => $column) {
             $hasUnique = $dw->selectOne(
@@ -286,24 +344,49 @@ class DataWarehouseEtl extends Command
             SQL);
 
             $dw->statement(<<<SQL
-                INSERT INTO dim_jadwal (jadwal_id, hari, jam_buka, jam_tutup, sesi, nama_dokter, spesialisasi, kapasitas)
+                INSERT INTO dim_jadwal (jadwal_id, hari, jam_buka, jam_tutup, sesi, nama_dokter, spesialisasi, kapasitas, status, tanggal_mulai)
                 SELECT * FROM (
                   SELECT j.jadwal_id, j.hari, j.jam_buka, j.jam_tutup,
-                         CASE WHEN j.jam_buka < '12:00:00' THEN 'PAGI' ELSE 'SIANG' END AS sesi,
-                         j.nama_dokter, j.spesialisasi, j.kapasitas
+                         -- Pelayanan pagi sampai 14.30, sesi sore 14.30–17.30 (jam pelayanan puskesmas Surabaya).
+                         CASE WHEN j.jam_buka < '14:30:00' THEN 'PAGI' ELSE 'SORE' END AS sesi,
+                         j.nama_dokter, j.spesialisasi, j.kapasitas, j.status, DATE(j.created_at) AS tanggal_mulai
                   FROM {$source}.jadwal j
                 ) AS src
                 ON DUPLICATE KEY UPDATE
                   hari = src.hari, jam_buka = src.jam_buka, jam_tutup = src.jam_tutup, sesi = src.sesi,
-                  nama_dokter = src.nama_dokter, spesialisasi = src.spesialisasi, kapasitas = src.kapasitas
+                  nama_dokter = src.nama_dokter, spesialisasi = src.spesialisasi, kapasitas = src.kapasitas,
+                  status = src.status, tanggal_mulai = src.tanggal_mulai
             SQL);
 
-            // Fakta: mode inkremental memuat antrean baru (ID lebih besar dari yang sudah ada)
-            // dan antrean yang berubah dalam beberapa hari terakhir.
-            $filter = '';
+            $dw->statement(<<<SQL
+                INSERT INTO dim_petugas (akun_id, nama_lengkap, peran, puskesmas_key)
+                SELECT * FROM (
+                  SELECT ak.akun_id, ak.nama_lengkap, ak.role AS peran, dp.puskesmas_key
+                  FROM {$source}.akun ak
+                  LEFT JOIN dim_puskesmas dp ON dp.puskesmas_id = ak.puskesmas_id
+                  WHERE ak.role IN ('PETUGAS', 'ADMIN')
+                ) AS src
+                ON DUPLICATE KEY UPDATE nama_lengkap = src.nama_lengkap, peran = src.peran, puskesmas_key = src.puskesmas_key
+            SQL);
+
+            // dim_jam statis: 24 baris, label dan bagian hari.
+            $dw->statement(<<<'SQL'
+                INSERT IGNORE INTO dim_jam (jam_key, label_jam, bagian_hari)
+                WITH RECURSIVE jam (h) AS (SELECT 0 UNION ALL SELECT h + 1 FROM jam WHERE h < 23)
+                SELECT h, CONCAT(LPAD(h, 2, '0'), '.00–', LPAD(h, 2, '0'), '.59'),
+                       CASE WHEN h < 11 THEN 'Pagi' WHEN h < 15 THEN 'Siang' WHEN h < 18 THEN 'Sore' ELSE 'Malam' END
+                FROM jam
+            SQL);
+
+            // Fakta hanya memuat antrean berstatus AKHIR (COMPLETED/CANCELLED). Status menunggu, dipanggil,
+            // dan dilayani berubah dari menit ke menit, sedangkan ETL berjalan sekali sehari, jadi status itu
+            // hanya potret sesaat dan tidak dianalisis. Antrean aktif akan masuk setelah statusnya final.
+            // Mode inkremental: antrean baru (ID lebih besar dari yang sudah ada) dan antrean yang berubah
+            // dalam beberapa hari terakhir (termasuk yang baru saja menjadi final).
+            $filter = "WHERE a.status_antrean IN ('COMPLETED', 'CANCELLED')";
             $bindings = [];
             if (! $this->option('full')) {
-                $filter = 'WHERE a.antrean_id > ? OR a.updated_at >= ?';
+                $filter .= ' AND (a.antrean_id > ? OR a.updated_at >= ?)';
                 $bindings = [
                     (int) $dw->table('fact_antrean')->max('antrean_id'),
                     now()->subDays(self::INCREMENTAL_DAYS)->toDateTimeString(),
@@ -331,28 +414,44 @@ class DataWarehouseEtl extends Command
 
             $dw->statement(<<<SQL
                 INSERT INTO fact_antrean
-                  (waktu_key, puskesmas_key, layanan_key, jadwal_key, antrean_id, akun_id,
-                   nomor_antrean, status_antrean, jumlah_antrean, is_completed, is_cancelled, kapasitas_jadwal)
+                  (waktu_key, jam_key, puskesmas_key, layanan_key, jadwal_key, antrean_id, akun_id,
+                   nomor_antrean, status_antrean, jumlah_antrean, is_completed, is_cancelled, kapasitas_jadwal, petugas_key)
                 SELECT * FROM (
                   SELECT
                     DATE_FORMAT(a.tanggal_daftar, '%Y%m%d') + 0 AS waktu_key,
+                    HOUR(a.created_at) AS jam_key,
                     dp.puskesmas_key, dl.layanan_key, dj.jadwal_key,
                     a.antrean_id, a.akun_id, a.nomor_antrean, a.status_antrean,
                     1 AS jumlah_antrean,
                     a.status_antrean = 'COMPLETED' AS is_completed,
                     a.status_antrean = 'CANCELLED' AS is_cancelled,
-                    j.kapasitas AS kapasitas_jadwal
+                    j.kapasitas AS kapasitas_jadwal,
+                    dpt.petugas_key
                   FROM {$source}.antrean a
                   JOIN {$source}.jadwal j ON j.jadwal_id = a.jadwal_id
                   JOIN dim_puskesmas dp ON dp.puskesmas_id = j.puskesmas_id
                   JOIN dim_layanan dl   ON dl.layanan_id   = j.layanan_id
                   JOIN dim_jadwal dj    ON dj.jadwal_id    = j.jadwal_id
+                  LEFT JOIN dim_petugas dpt ON dpt.akun_id = a.diubah_oleh
                   {$filter}
                 ) AS src
+                -- kapasitas_jadwal sengaja tidak diperbarui: nilainya adalah kapasitas saat antrean pertama
+                -- dimuat, sehingga perubahan kuota oleh petugas tidak mengubah angka bulan-bulan sebelumnya.
                 ON DUPLICATE KEY UPDATE
                   status_antrean = src.status_antrean, is_completed = src.is_completed,
-                  is_cancelled = src.is_cancelled, kapasitas_jadwal = src.kapasitas_jadwal
+                  is_cancelled = src.is_cancelled, jam_key = src.jam_key, petugas_key = src.petugas_key
             SQL, $bindings);
+
+            // Buang fakta yang antrean sumbernya sudah dihapus: antrean aktif yang kedaluwarsa (dihapus aplikasi
+            // 24 jam setelah jadwal selesai) dan data dummy yang dibangun ulang. Upsert saja tidak menghapus baris
+            // lama, sehingga antrean kedaluwarsa tetap terhitung "terisi" dan angka bisa terhitung ganda.
+            $dw->statement(<<<SQL
+                DELETE f FROM fact_antrean f
+                LEFT JOIN {$source}.antrean a ON a.antrean_id = f.antrean_id
+                WHERE a.antrean_id IS NULL
+            SQL);
+            // Fakta berstatus aktif dari ETL versi lama: dibuang, karena fakta hanya menyimpan status akhir.
+            $dw->statement('DELETE FROM fact_antrean WHERE is_completed = 0 AND is_cancelled = 0');
 
             // Agregat selalu dibangun ulang dari fakta agar konsisten dengan perubahan status antrean lama.
             $dw->statement('DELETE FROM agg_antrean_harian');
@@ -370,7 +469,7 @@ class DataWarehouseEtl extends Command
         });
 
         return collect([
-            'dim_waktu', 'dim_puskesmas', 'dim_layanan', 'dim_jadwal', 'dim_pasien',
+            'dim_waktu', 'dim_jam', 'dim_puskesmas', 'dim_layanan', 'dim_jadwal', 'dim_pasien', 'dim_petugas',
             'fact_antrean', 'agg_antrean_harian',
             'fact_utilisasi_jadwal_harian', 'fact_aktivitas_pasien_bulanan', 'fact_cakupan_layanan',
         ])
@@ -388,11 +487,32 @@ class DataWarehouseEtl extends Command
         $dw->statement('DELETE FROM fact_utilisasi_jadwal_harian');
         $dw->statement('DELETE FROM fact_cakupan_layanan');
 
+        // Mode penuh: setelah fact turunan kosong, buang baris dimensi yatim (tanggal tanpa antrean,
+        // jadwal dan pasien yang sudah tidak ada di sumber). Tanpa ini F1 tetap membuat kerangka
+        // untuk tanggal dan jadwal lama, dan dim_pasien menyimpan akun yang sudah dihapus.
+        if ($this->option('full')) {
+            $dw->statement(<<<'SQL'
+                DELETE w FROM dim_waktu w
+                WHERE NOT EXISTS (SELECT 1 FROM fact_antrean f WHERE f.waktu_key = w.waktu_key)
+            SQL);
+            $dw->statement(<<<SQL
+                DELETE dj FROM dim_jadwal dj
+                LEFT JOIN {$source}.jadwal j ON j.jadwal_id = dj.jadwal_id
+                WHERE j.jadwal_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM fact_antrean f WHERE f.jadwal_key = dj.jadwal_key)
+            SQL);
+            $dw->statement(<<<SQL
+                DELETE ps FROM dim_pasien ps
+                LEFT JOIN {$source}.akun ak ON ak.akun_id = ps.akun_id
+                WHERE ak.akun_id IS NULL
+            SQL);
+        }
+
         // Puskesmas utama = paling sering dikunjungi; seri => kunjungan terakhir paling baru.
         $dw->statement(<<<SQL
-            INSERT INTO dim_pasien (akun_id, nama_lengkap, status_akun, tanggal_registrasi, puskesmas_utama_key, kecamatan_utama)
+            INSERT INTO dim_pasien (akun_id, nik, nama_lengkap, status_akun, tanggal_registrasi, puskesmas_utama_key, kecamatan_utama)
             SELECT * FROM (
-              SELECT ak.akun_id, ak.nama_lengkap, ak.status_akun, DATE(ak.created_at) AS tanggal_registrasi,
+              SELECT ak.akun_id, ak.nik, ak.nama_lengkap, ak.status_akun, DATE(ak.created_at) AS tanggal_registrasi,
                      utama.puskesmas_key AS puskesmas_utama_key, dp.kecamatan AS kecamatan_utama
               FROM {$source}.akun ak
               LEFT JOIN (
@@ -410,12 +530,16 @@ class DataWarehouseEtl extends Command
               WHERE ak.role = 'MASYARAKAT'
             ) AS src
             ON DUPLICATE KEY UPDATE
-              nama_lengkap = src.nama_lengkap, status_akun = src.status_akun,
+              nik = src.nik, nama_lengkap = src.nama_lengkap, status_akun = src.status_akun,
               tanggal_registrasi = src.tanggal_registrasi, puskesmas_utama_key = src.puskesmas_utama_key,
               kecamatan_utama = src.kecamatan_utama
         SQL);
 
-        // F1: kerangka = jadwal × tanggal yang harinya cocok, ditambah kombinasi yang benar-benar punya antrean.
+        // F1: kerangka = jadwal AKTIF × tanggal yang harinya cocok (sejak jadwal dibuat), ditambah kombinasi
+        // yang benar-benar punya antrean. Jadwal NONAKTIF tidak menambah kapasitas kosong.
+        // Kapasitas memakai kapasitas saat antrean dimuat (fact_antrean.kapasitas_jadwal) bila ada,
+        // terisi = daftar − batal (fakta hanya berisi status akhir; pengurang antrean aktif yang kedaluwarsa
+        // tetap ada sebagai pengaman bila data lama masih memuat status aktif).
         $dw->statement(<<<SQL
             INSERT INTO fact_utilisasi_jadwal_harian
               (waktu_key, jadwal_key, puskesmas_key, layanan_key, kapasitas,
@@ -429,16 +553,18 @@ class DataWarehouseEtl extends Command
                    (x.kapasitas > 0 AND x.jumlah_terisi >= x.kapasitas)
             FROM (
               SELECT s.waktu_key, s.jadwal_key, dp.puskesmas_key, dl.layanan_key,
-                     COALESCE(dj.kapasitas, 0) AS kapasitas,
+                     COALESCE(a.kapasitas_saat_daftar, dj.kapasitas, 0) AS kapasitas,
                      COALESCE(a.jumlah_daftar, 0) AS jumlah_daftar,
                      COALESCE(a.jumlah_selesai, 0) AS jumlah_selesai,
                      COALESCE(a.jumlah_batal, 0) AS jumlah_batal,
-                     COALESCE(a.jumlah_daftar, 0) - COALESCE(a.jumlah_batal, 0) AS jumlah_terisi
+                     COALESCE(a.jumlah_daftar, 0) - COALESCE(a.jumlah_batal, 0) - COALESCE(a.jumlah_kedaluwarsa, 0) AS jumlah_terisi
               FROM (
                 SELECT w.waktu_key, dj.jadwal_key
                 FROM dim_waktu w
                 JOIN dim_jadwal dj
                   ON dj.hari = ELT(DAYOFWEEK(w.tanggal), 'MINGGU','SENIN','SELASA','RABU','KAMIS','JUMAT','SABTU')
+                 AND dj.status = 'AKTIF'
+                 AND (dj.tanggal_mulai IS NULL OR w.tanggal >= dj.tanggal_mulai)
                 UNION
                 SELECT DISTINCT waktu_key, jadwal_key FROM fact_antrean
               ) s
@@ -447,10 +573,13 @@ class DataWarehouseEtl extends Command
               JOIN dim_puskesmas dp        ON dp.puskesmas_id = j.puskesmas_id
               JOIN dim_layanan dl          ON dl.layanan_id   = j.layanan_id
               LEFT JOIN (
-                SELECT waktu_key, jadwal_key, COUNT(*) AS jumlah_daftar,
-                       SUM(is_completed) AS jumlah_selesai, SUM(is_cancelled) AS jumlah_batal
-                FROM fact_antrean
-                GROUP BY waktu_key, jadwal_key
+                SELECT fa.waktu_key, fa.jadwal_key, COUNT(*) AS jumlah_daftar,
+                       SUM(fa.is_completed) AS jumlah_selesai, SUM(fa.is_cancelled) AS jumlah_batal,
+                       SUM(fa.is_completed = 0 AND fa.is_cancelled = 0 AND wa.tanggal < CURRENT_DATE) AS jumlah_kedaluwarsa,
+                       MAX(fa.kapasitas_jadwal) AS kapasitas_saat_daftar
+                FROM fact_antrean fa
+                JOIN dim_waktu wa ON wa.waktu_key = fa.waktu_key
+                GROUP BY fa.waktu_key, fa.jadwal_key
               ) a ON a.waktu_key = s.waktu_key AND a.jadwal_key = s.jadwal_key
             ) x
         SQL);
@@ -506,6 +635,20 @@ class DataWarehouseEtl extends Command
               GROUP BY jd.puskesmas_id, jd.layanan_id, jd.hari
             ) j ON j.puskesmas_id = dp.puskesmas_id AND j.layanan_id = dl.layanan_id AND j.hari = h.hari
         SQL);
+    }
+
+    /** @return bool true bila kolom baru ditambahkan. */
+    private function addColumnIfMissing(Connection $dw, string $table, string $column, string $definition): bool
+    {
+        $exists = $dw->selectOne(
+            'SELECT COUNT(*) AS jumlah FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',
+            [$table, $column]
+        )->jumlah > 0;
+        if (! $exists) {
+            $dw->statement("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+        }
+
+        return ! $exists;
     }
 
     private function quote(string $identifier): string

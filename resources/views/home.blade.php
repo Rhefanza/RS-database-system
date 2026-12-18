@@ -8,7 +8,7 @@
     <div class="care-hero-shade" aria-hidden="true"></div>
     <div class="care-hero-copy">
         <h1 id="hero-title">Temukan faskes<br>dan lihat <em>antreannya.</em></h1>
-        <p>Cari puskesmas, lihat titiknya di peta Surabaya, lalu ambil antrean layanan secara daring.</p>
+        <p>Cari puskesmas, lihat lokasinya di peta Surabaya, lalu ambil antrean secara daring.</p>
         <div class="hero-actions"><a href="#cari-puskesmas" class="button primary">Cari puskesmas <svg class="icon-chevron" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a><a class="text-link" href="{{ route('recommendations.index') }}">Lihat rekomendasi <svg class="icon-chevron" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></div>
     </div>
 </section>

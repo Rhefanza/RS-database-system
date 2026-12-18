@@ -72,7 +72,7 @@ class PublicPuskesmasController extends Controller
             'district',
             'schedules' => fn ($query) => $query->where('status', 'AKTIF')
                 ->whereHas('service', fn ($service) => $service->where('status', 'AKTIF'))
-                ->with(['service', 'queues' => fn ($queue) => $queue->active()->whereDate('tanggal_daftar', '>=', today())]),
+                ->with(['service', 'queues' => fn ($queue) => $queue->usingQuota()->whereDate('tanggal_daftar', '>=', today())]),
         ]);
         return view('puskesmas-show', compact('puskesmas'));
     }
@@ -117,6 +117,7 @@ class PublicPuskesmasController extends Controller
                         ->map(fn ($schedule): array => ['name' => $schedule->nama_dokter, 'specialization' => $schedule->spesialisasi])->values(),
                     'schedules' => $schedules->map(fn ($schedule): array => [
                         'day' => ucfirst(strtolower($schedule->hari)),
+                        'session' => $schedule->sesi,
                         'open' => substr($schedule->jam_buka, 0, 5),
                         'close' => substr($schedule->jam_tutup, 0, 5),
                         'capacity' => $schedule->kapasitas,

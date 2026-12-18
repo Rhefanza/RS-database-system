@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Display:ital@0;1&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-    <link rel="stylesheet" href="{{ asset('assets/app.css').'?v=analytics-5' }}">
+    <link rel="stylesheet" href="{{ asset('assets/app.css').'?v=analytics-public-1' }}">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
     <script src="{{ asset('assets/app.js').'?v=photo-depth-1' }}" defer></script>
     @stack('head')
@@ -31,20 +31,20 @@
         <nav id="main-navigation" aria-label="Navigasi utama">
             @auth
                 @if (auth()->user()->role === 'ADMIN')
-                    <a href="{{ route('admin.master.index') }}" @if(request()->routeIs('admin.*') && ! request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Data master</a>
-                    <a href="{{ route('admin.analytics.index') }}" @if(request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Analitik</a>
+                    <a href="{{ route('admin.master.index') }}" @if(request()->routeIs('admin.*') && ! request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Manajemen Data</a>
+                    <a href="{{ route('admin.analytics.index') }}" @if(request()->routeIs('admin.analytics.*')) class="is-current" aria-current="page" @endif>Dashboard</a>
                 @elseif ($role === 'PETUGAS')
                     <a href="{{ route('officer.queues.index') }}" @if(request()->routeIs('officer.queues.*')) class="is-current" aria-current="page" @endif>Kelola antrean</a>
                     <a href="{{ route('officer.schedules.index') }}" @if(request()->routeIs('officer.schedules.*')) class="is-current" aria-current="page" @endif>Jadwal layanan</a>
                     <a href="{{ route('officer.citizens.index') }}" @if(request()->routeIs('officer.citizens.*')) class="is-current" aria-current="page" @endif>Data masyarakat</a>
-                    <a href="{{ route('officer.analytics.index') }}" @if(request()->routeIs('officer.analytics.*')) class="is-current" aria-current="page" @endif>Analitik</a>
+                    <a href="{{ route('officer.analytics.index') }}" @if(request()->routeIs('officer.analytics.*')) class="is-current" aria-current="page" @endif>Dashboard</a>
                 @else
                     <a href="{{ route('home') }}">Beranda</a>
                     <a href="{{ route('home') }}#peta-surabaya">Puskesmas</a>
                     <a href="{{ route('home') }}#cara-kerja">Cara kerja</a>
                     <a href="{{ route('public.dashboard') }}" @if(request()->routeIs('public.dashboard')) class="is-current" aria-current="page" @endif>Dashboard</a>
                     <a class="nav-recommendation" href="{{ route('recommendations.index') }}">Lihat rekomendasi</a>
-                    @if (auth()->user()->role === 'MASYARAKAT')<a href="{{ route('my-queues.index') }}">Antrean saya</a>@endif
+                    @if (auth()->user()->role === 'MASYARAKAT')<a href="{{ route('my-queues.index') }}" @if(request()->routeIs('my-queues.index')) class="is-current" aria-current="page" @endif>Antrean saya</a><a href="{{ route('my-queues.history') }}" @if(request()->routeIs('my-queues.history')) class="is-current" aria-current="page" @endif>Riwayat kunjungan</a>@endif
                 @endif
                 <a href="{{ route('profile.edit') }}" @if(request()->routeIs('profile.*')) class="is-current" aria-current="page" @endif>Profil</a>
                 <form method="post" action="{{ route('logout') }}">@csrf<button class="link-button" type="submit">Keluar</button></form>
