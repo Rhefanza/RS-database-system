@@ -57,7 +57,7 @@ class QueueController extends Controller
             if ($this->dayName(Carbon::parse($data['tanggal_daftar'])) !== $locked->hari) {
                 throw ValidationException::withMessages(['tanggal_daftar' => 'Jadwal telah berubah. Pilih kembali tanggal dan poli.']);
             }
-            $activeCount = $locked->queues()->active()->whereDate('tanggal_daftar', $data['tanggal_daftar'])->count();
+            $activeCount = $locked->queues()->usingQuota()->whereDate('tanggal_daftar', $data['tanggal_daftar'])->count();
             if ($activeCount >= $locked->kapasitas) {
                 throw ValidationException::withMessages(['jadwal_id' => 'Kapasitas antrean sudah penuh.']);
             }
@@ -87,7 +87,8 @@ class QueueController extends Controller
             'CANCELLED' => ['CANCELLED'],
         ];
         abort_unless(in_array($data['status_antrean'], $allowed[$queue->status_antrean], true), 409, 'Urutan perubahan status antrean tidak valid.');
-        $queue->update($data);
+        // Catat siapa yang mengubah status (dibawa ETL ke fact_antrean sebagai petugas_key).
+        $queue->update($data + ['diubah_oleh' => $request->user()->akun_id]);
 
         return back()->with('success', 'Status antrean diperbarui.');
     }

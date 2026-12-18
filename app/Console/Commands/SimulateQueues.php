@@ -125,7 +125,8 @@ class SimulateQueues extends Command
 
         $previous = $queue->status_antrean;
         $next = ['WAITING' => 'CALLED', 'CALLED' => 'SERVING', 'SERVING' => 'COMPLETED'][$previous];
-        $queue->update(['status_antrean' => $next]);
+        // Simulator bertindak sebagai petugas puskesmas jadwal tersebut.
+        $queue->update(['status_antrean' => $next, 'diubah_oleh' => $queue->officerId()]);
 
         return "Antrean #{$queue->nomor_antrean} berubah {$previous} → {$next}.";
     }
@@ -140,7 +141,7 @@ class SimulateQueues extends Command
             ->with('puskesmas')
             ->inRandomOrder()
             ->get()
-            ->filter(fn (Schedule $item) => $item->queues()->active()->whereDate('tanggal_daftar', today())->count() < $item->kapasitas);
+            ->filter(fn (Schedule $item) => $item->queues()->usingQuota()->whereDate('tanggal_daftar', today())->count() < $item->kapasitas);
 
         if ($prioritizeUnrepresentedPuskesmas) {
             $representedPuskesmasIds = Queue::query()
@@ -176,7 +177,7 @@ class SimulateQueues extends Command
         User::citizens()->whereKey($citizen->akun_id)->lockForUpdate()->firstOrFail();
         $lockedSchedule = Schedule::whereKey($schedule->jadwal_id)->lockForUpdate()->firstOrFail();
 
-        if ($lockedSchedule->queues()->active()->whereDate('tanggal_daftar', today())->count() >= $lockedSchedule->kapasitas
+        if ($lockedSchedule->queues()->usingQuota()->whereDate('tanggal_daftar', today())->count() >= $lockedSchedule->kapasitas
             || Queue::overlappingActiveFor($citizen->akun_id, $lockedSchedule, today()->toDateString())) {
             return null;
         }

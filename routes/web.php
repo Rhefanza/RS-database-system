@@ -9,6 +9,7 @@ use App\Http\Controllers\Officer\CitizenController;
 use App\Http\Controllers\Officer\QueueController;
 use App\Http\Controllers\Officer\ScheduleController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\PublicDashboardController;
 use App\Http\Controllers\PublicPuskesmasController;
 use Illuminate\Support\Facades\Route;
 
@@ -17,6 +18,9 @@ Route::get('/peta-puskesmas', fn () => redirect(route('home').'#peta-surabaya'))
 Route::get('/rekomendasi', [PublicPuskesmasController::class, 'recommendations'])->name('recommendations.index');
 Route::get('/api/antrean-live', [PublicPuskesmasController::class, 'liveQueues'])->middleware('throttle:60,1')->name('api.live-queues');
 Route::get('/puskesmas/{puskesmas}', [PublicPuskesmasController::class, 'show'])->name('puskesmas.show');
+// Dashboard publik: bisa dibuka tanpa login. Riwayat pribadi ada di halaman "Riwayat kunjungan".
+Route::get('/dashboard', [PublicDashboardController::class, 'index'])->name('public.dashboard');
+Route::get('/dashboard/data', [PublicDashboardController::class, 'data'])->middleware('throttle:60,1')->name('public.dashboard.data');
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [AuthController::class, 'create'])->name('login');
@@ -32,6 +36,7 @@ Route::middleware('auth')->group(function () {
 
     Route::middleware('role:MASYARAKAT')->group(function () {
         Route::get('/antrean-saya', [CitizenQueueController::class, 'index'])->name('my-queues.index');
+        Route::get('/riwayat-kunjungan', [CitizenQueueController::class, 'history'])->name('my-queues.history');
         Route::post('/antrean/{schedule}', [CitizenQueueController::class, 'store'])->name('my-queues.store');
         Route::delete('/antrean/{queue}', [CitizenQueueController::class, 'destroy'])->name('my-queues.destroy');
     });
@@ -39,6 +44,7 @@ Route::middleware('auth')->group(function () {
     Route::prefix('pengelola')->middleware('role:PETUGAS')->group(function () {
         Route::get('/analitik', [AnalyticsDashboardController::class, 'index'])->name('officer.analytics.index');
         Route::get('/analitik/data', [AnalyticsDashboardController::class, 'data'])->name('officer.analytics.data');
+        Route::get('/analitik/layanan/{layanan}', [AnalyticsDashboardController::class, 'service'])->whereNumber('layanan')->name('officer.analytics.service');
         Route::get('/jadwal', [ScheduleController::class, 'index'])->name('officer.schedules.index');
         Route::post('/jadwal', [ScheduleController::class, 'store'])->name('officer.schedules.store');
         Route::put('/jadwal/{schedule}', [ScheduleController::class, 'update'])->name('officer.schedules.update');
@@ -57,6 +63,8 @@ Route::middleware('auth')->group(function () {
         Route::get('/', [MasterDataController::class, 'index'])->name('admin.master.index');
         Route::get('/analitik', [AnalyticsDashboardController::class, 'index'])->name('admin.analytics.index');
         Route::get('/analitik/data', [AnalyticsDashboardController::class, 'data'])->name('admin.analytics.data');
+        Route::get('/analitik/layanan/{layanan}', [AnalyticsDashboardController::class, 'service'])->whereNumber('layanan')->name('admin.analytics.service');
+        Route::get('/analitik/puskesmas/{puskesmas}', [AnalyticsDashboardController::class, 'puskesmas'])->whereNumber('puskesmas')->name('admin.analytics.puskesmas');
         Route::post('/kecamatan', [MasterDataController::class, 'storeDistrict'])->name('admin.districts.store');
         Route::put('/kecamatan/{district}', [MasterDataController::class, 'updateDistrict'])->name('admin.districts.update');
         Route::delete('/kecamatan/{district}', [MasterDataController::class, 'destroyDistrict'])->name('admin.districts.destroy');

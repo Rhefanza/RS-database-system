@@ -19,7 +19,7 @@ class ScheduleController extends Controller
         $services = Service::where('status', 'AKTIF')->orderBy('nama_layanan')->get();
         $schedules = Schedule::with('puskesmas', 'service')
             ->when($request->user()->role === 'PETUGAS', fn ($query) => $query->where('puskesmas_id', $request->user()->puskesmas_id))
-            ->orderBy('hari')->get();
+            ->orderBy('hari')->orderBy('jam_buka')->get();
 
         return view('officer.schedules.index', compact('services', 'schedules'));
     }
@@ -39,12 +39,12 @@ class ScheduleController extends Controller
         DB::transaction(function () use ($schedule, $data): void {
             $locked = Schedule::whereKey($schedule->getKey())->lockForUpdate()->firstOrFail();
             $activeMaximum = (int) ($locked->queues()
-                ->active()
+                ->usingQuota()
                 ->selectRaw('tanggal_daftar, COUNT(*) as total')
                 ->groupBy('tanggal_daftar')
                 ->pluck('total')
                 ->max() ?? 0);
-            abort_if((int) $data['kapasitas'] < $activeMaximum, 409, "Kapasitas tidak boleh lebih kecil dari {$activeMaximum} antrean aktif yang sudah terdaftar.");
+            abort_if((int) $data['kapasitas'] < $activeMaximum, 409, "Kapasitas tidak boleh lebih kecil dari {$activeMaximum} antrean yang sudah terdaftar pada satu tanggal.");
             if ($locked->queues()->active()->exists()) {
                 foreach (['layanan_id', 'hari', 'jam_buka', 'jam_tutup'] as $field) {
                     $current = in_array($field, ['jam_buka', 'jam_tutup']) ? substr($locked->$field, 0, 5) : (string) $locked->$field;
@@ -77,16 +77,43 @@ class ScheduleController extends Controller
             'layanan_id' => ['required', Rule::exists('layanan', 'layanan_id')->where('status', 'AKTIF')],
             'nama_dokter' => ['nullable', 'string', 'max:1000'],
             'spesialisasi' => ['nullable', 'string', 'max:1000'],
-            'hari' => ['required', Rule::in(['SENIN', 'SELASA', 'RABU', 'KAMIS', 'JUMAT', 'SABTU', 'MINGGU']), Rule::unique('jadwal', 'hari')
-                ->where('puskesmas_id', $request->user()->puskesmas_id)->where('layanan_id', $request->input('layanan_id'))->ignore($schedule?->jadwal_id, 'jadwal_id')],
+            // Satu layanan boleh punya beberapa sesi pada hari yang sama (pagi dan sore), asalkan jamnya
+            // tidak tumpang tindih; dicek di after() di bawah.
+            'hari' => ['required', Rule::in(['SENIN', 'SELASA', 'RABU', 'KAMIS', 'JUMAT', 'SABTU', 'MINGGU'])],
             'jam_buka' => ['required', 'date_format:H:i'],
             'jam_tutup' => ['required', 'date_format:H:i', 'after:jam_buka'],
             'kapasitas' => ['required', 'integer', 'min:1', 'max:1000'],
             'status' => ['required', Rule::in(['AKTIF', 'NONAKTIF'])],
         ], [
-            'hari.unique' => 'Layanan ini sudah memiliki jadwal pada hari tersebut sehingga jadwal tidak boleh bertabrakan.',
             'jam_tutup.after' => 'Jam tutup harus lebih akhir daripada jam buka.',
         ]);
+
+        // Jam sesi tidak boleh tumpang tindih dengan sesi lain dari layanan yang sama pada hari yang sama.
+        // Sesi yang bersambung (pagi sampai 14.30, sore mulai 14.30) diperbolehkan.
+        $validator->after(function ($validator) use ($schedule, $request): void {
+            if ($validator->errors()->hasAny(['layanan_id', 'hari', 'jam_buka', 'jam_tutup'])) {
+                return;
+            }
+            // Dibandingkan sebagai teks HH:MM di PHP: format TIME di MySQL (07:30:00) dan SQLite (07:30) berbeda.
+            $open = $request->input('jam_buka');
+            $close = $request->input('jam_tutup');
+            $clash = Schedule::with('service')
+                ->where('puskesmas_id', $request->user()->puskesmas_id)
+                ->where('layanan_id', $request->input('layanan_id'))
+                ->where('hari', $request->input('hari'))
+                ->when($schedule, fn ($query) => $query->whereKeyNot($schedule->getKey()))
+                ->get()
+                ->first(fn (Schedule $other) => substr($other->jam_buka, 0, 5) < $close && substr($other->jam_tutup, 0, 5) > $open);
+            if ($clash) {
+                $validator->errors()->add('jam_buka', sprintf(
+                    'Jam jadwal bertabrakan dengan jadwal %s hari %s %s–%s.',
+                    $clash->service?->nama_layanan,
+                    ucfirst(strtolower($clash->hari)),
+                    substr($clash->jam_buka, 0, 5),
+                    substr($clash->jam_tutup, 0, 5)
+                ));
+            }
+        });
 
         $validator->after(function ($validator) use ($schedule, $request): void {
             if (! $schedule || ! $request->filled('kapasitas')) {
@@ -94,14 +121,14 @@ class ScheduleController extends Controller
             }
 
             $largestActiveQueue = (int) ($schedule->queues()
-                ->active()
+                ->usingQuota()
                 ->selectRaw('tanggal_daftar, COUNT(*) as total')
                 ->groupBy('tanggal_daftar')
                 ->pluck('total')
                 ->max() ?? 0);
 
             if ((int) $request->input('kapasitas') < $largestActiveQueue) {
-                $validator->errors()->add('kapasitas', "Kapasitas tidak boleh lebih kecil dari {$largestActiveQueue} antrean aktif yang sudah terdaftar.");
+                $validator->errors()->add('kapasitas', "Kapasitas tidak boleh lebih kecil dari {$largestActiveQueue} antrean yang sudah terdaftar pada satu tanggal.");
             }
         });
 
